@@ -1,0 +1,174 @@
+// Dummy XML (Settings > Dummy XML, engineer): every value of one cycle typed by hand — names, SN,
+// limits, the five torques, average, status, shift, date and time — then saved where you choose.
+
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+import { Card, Btn, Label, Note } from "widgets.slint";
+
+// a labelled box that can shrink (three side by side at the smallest window)
+component XField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    spacing: 0.25 * Theme.rem;
+    horizontal-stretch: 1;
+    min-width: 3 * Theme.rem;
+    Label {
+        text: root.label;
+        overflow: elide;
+    }
+    LineEdit {
+        min-width: 3 * Theme.rem;
+        text <=> root.text;
+    }
+}
+
+export component DummyPage inherits Rectangle {
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            Btn {
+                text: "‹ Back to Settings";
+                clicked => {
+                    Store.page = "settings";
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: "Dummy XML · type any value, then Generate XML asks where to save it. Nothing here touches the live cycle, history or the XML folder.";
+                    color: Theme.subtle;
+                    wrap: word-wrap;
+                    font-size: 0.88 * Theme.rem;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            vertical-stretch: 1;
+            Card {
+                title: "PART AND PROGRAM";
+                hue: Theme.accent;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 14 * Theme.rem;
+                XField { label: "BU"; text <=> Store.x-bu; }
+                XField { label: "MODEL"; text <=> Store.x-model; }
+                XField { label: "STATION · also the file name"; text <=> Store.x-station; }
+                XField { label: "SCREWDRIVER SN"; text <=> Store.x-sn; }
+                VerticalLayout {
+                    spacing: 0.25 * Theme.rem;
+                    Label {
+                        text: "TORQUE UNIT";
+                    }
+                    ComboBox {
+                        model: Store.units;
+                        current-index <=> Store.x-unit;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 0.5 * Theme.rem;
+                    XField { label: "SET"; text <=> Store.x-set; }
+                    XField { label: "HI"; text <=> Store.x-hi; }
+                    XField { label: "LOW"; text <=> Store.x-low; }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+            Card {
+                title: "READINGS AND RESULT";
+                hue: Theme.orange;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 14 * Theme.rem;
+                VerticalLayout {
+                    spacing: 0.25 * Theme.rem;
+                    Label {
+                        text: "NO. OF COUNT";
+                    }
+                    ComboBox {
+                        model: ["1", "2", "3", "4", "5"];
+                        current-index <=> Store.x-count;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 0.5 * Theme.rem;
+                    XField { label: "1ST"; text <=> Store.x-v1; }
+                    XField { label: "2ND"; text <=> Store.x-v2; }
+                    XField { label: "3RD"; text <=> Store.x-v3; }
+                }
+                HorizontalLayout {
+                    spacing: 0.5 * Theme.rem;
+                    XField { label: "4TH"; text <=> Store.x-v4; }
+                    XField { label: "5TH"; text <=> Store.x-v5; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 0.5 * Theme.rem;
+                    XField { label: "AVERAGE"; text <=> Store.x-ave; }
+                    XField { label: "STATUS (OK / NG)"; text <=> Store.x-status; }
+                }
+                Btn {
+                    text: "Work out average, status and shift";
+                    clicked => {
+                        Store.x-calc();
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+            Card {
+                title: "TIME AND SHIFT";
+                hue: Theme.violet;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 14 * Theme.rem;
+                HorizontalLayout {
+                    spacing: 0.5 * Theme.rem;
+                    XField { label: "DATE (YYYY-MM-DD)"; text <=> Store.x-date; }
+                    XField { label: "TIME (HH:MM:SS)"; text <=> Store.x-time; }
+                }
+                HorizontalLayout {
+                    spacing: 0.5 * Theme.rem;
+                    XField { label: "SHIFT (A / B / C)"; text <=> Store.x-shift; }
+                    XField { label: "SHIFT DATE"; text <=> Store.x-sdate; }
+                }
+                XField { label: "DEVICE"; text <=> Store.x-device; }
+                Btn {
+                    text: "Fill from Live (program, SN, now)";
+                    clicked => {
+                        Store.x-fill();
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            Note {
+                horizontal-stretch: 1;
+                text: Store.x-note;
+                tone: Store.x-note-tone;
+            }
+            Rectangle {
+                horizontal-stretch: Store.x-note == "" ? 1 : 0;
+            }
+            Btn {
+                text: "Generate XML…";
+                kind: "primary";
+                clicked => {
+                    Store.x-generate();
+                }
+            }
+        }
+    }
+}

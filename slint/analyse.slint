@@ -1,0 +1,170 @@
+// Analyse (engineer): every saved cycle of one program as statistics, three charts and a table.
+
+import { ListView, ComboBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Store, HistRow } from "store.slint";
+import { Card, Btn, Tile, Label } from "widgets.slint";
+import { Chart } from "chart.slint";
+
+component Cell inherits Text {
+    in property <bool> head;
+    font-size: (head ? 0.75 : 0.85) * Theme.rem;
+    font-weight: head ? 700 : 400;
+    color: head ? Theme.faint : Theme.ink;
+    vertical-alignment: center;
+    overflow: elide;
+    min-width: 0px;
+    preferred-width: 0px;
+}
+
+export component AnalysePage inherits Rectangle {
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        HorizontalLayout {
+            spacing: 0.7 * Theme.rem;
+            Label {
+                text: "PROGRAM";
+                vertical-alignment: center;
+            }
+            ComboBox {
+                width: 26 * Theme.rem;
+                model: Store.a-filters;
+                current-index <=> Store.a-filter;
+                selected(v) => {
+                    Store.a-filter-changed(self.current-index);
+                }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: Store.a-note;
+                color: Theme.faint;
+                font-size: 0.85 * Theme.rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Btn {
+                text: "Export CSV";
+                kind: "primary";
+                clicked => {
+                    Store.export-csv();
+                }
+            }
+            Btn {
+                text: "Data folder";
+                clicked => {
+                    Store.open-data();
+                }
+            }
+            Btn {
+                text: "XML folder";
+                clicked => {
+                    Store.open-xml();
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            height: 3.9 * Theme.rem;
+            for s[i] in Store.a-stats: Tile {
+                name: s.name;
+                value: s.value;
+                value-size: 1.2 * Theme.rem;
+                hue: s.tone == "ok" ? Theme.ok : s.tone == "ng" ? Theme.ng : s.tone == "wait" ? Theme.wait : i < 4 ? Theme.accent : Theme.violet;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            vertical-stretch: 1.4;
+            Card {
+                title: "AVERAGE TORQUE PER CYCLE";
+                hue: Theme.orange;
+                horizontal-stretch: 1.3;
+                preferred-width: 0px;
+                min-width: 12 * Theme.rem;
+                Chart {
+                    chart-id: "a-trend";
+                    data: Store.ch-a-trend;
+                }
+            }
+            Card {
+                title: "EVERY READING · LAST 60 CYCLES";
+                hue: Theme.violet;
+                horizontal-stretch: 1.3;
+                preferred-width: 0px;
+                min-width: 12 * Theme.rem;
+                Chart {
+                    chart-id: "a-read";
+                    data: Store.ch-a-read;
+                }
+            }
+            Card {
+                title: "HISTOGRAM · READINGS";
+                hue: Theme.accent;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 12 * Theme.rem;
+                Chart {
+                    chart-id: "a-hist";
+                    data: Store.ch-a-hist;
+                }
+            }
+        }
+        table := Card {
+            title: "CYCLES · NEWEST FIRST";
+            hue: Theme.teal;
+            vertical-stretch: 1;
+            HorizontalLayout {
+                height: 1.6 * Theme.rem;
+                padding-left: 0.6 * Theme.rem;
+                padding-right: 1.4 * Theme.rem;
+                Cell { head: true; text: "DATE / TIME"; horizontal-stretch: 15; }
+                Cell { head: true; text: "PROGRAM"; horizontal-stretch: 20; }
+                Cell { head: true; text: "1ST … 5TH TORQUE"; horizontal-stretch: 25; }
+                Cell { head: true; text: "AVE"; horizontal-stretch: 8; }
+                Cell { head: true; text: "UNIT"; horizontal-stretch: 7; }
+                Cell { head: true; text: "STATUS"; horizontal-stretch: 7; }
+                Cell { head: true; text: "XML FILE"; horizontal-stretch: 18; }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for r in Store.history: Rectangle {
+                    height: 2.0 * Theme.rem;
+                    HorizontalLayout {
+                        padding-left: 0.6 * Theme.rem;
+                        padding-right: 1.4 * Theme.rem;
+                        Cell { text: r.time; horizontal-stretch: 15; }
+                        Cell { text: r.program; horizontal-stretch: 20; }
+                        Cell { text: r.boxes; horizontal-stretch: 25; }
+                        Cell { text: r.ave; horizontal-stretch: 8; font-weight: 700; }
+                        Cell { text: r.unit; horizontal-stretch: 7; }
+                        Rectangle {
+                            horizontal-stretch: 7;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            Rectangle {
+                                x: 0;
+                                width: min(parent.width - 4px, 3.6 * Theme.rem);
+                                height: 1.4 * Theme.rem;
+                                border-radius: self.height / 2;
+                                background: r.ok ? Theme.ok : Theme.ng;
+                                Text {
+                                    text: r.status;
+                                    color: #ffffff;
+                                    font-weight: 800;
+                                    font-size: 0.75 * Theme.rem;
+                                }
+                            }
+                        }
+                        Cell { text: r.xml; horizontal-stretch: 18; color: Theme.faint; }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.line-soft;
+                    }
+                }
+            }
+        }
+    }
+}

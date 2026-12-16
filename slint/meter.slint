@@ -1,0 +1,567 @@
+// Torque Meter (engineer): the Kilews KTM-150 itself. Its face as it looks on the bench (the
+// picture is the meter's static front; the LCD, lamps and key rings are drawn live on top), the
+// RS-232 link (USB/FTDI COM port, 19200 8N2, listen only) and the settings this app must match.
+// The meter takes no commands: a click on one of its keys shows how that is set on the meter.
+
+import "../assets/DSEG7Classic-Bold.ttf";
+import { ComboBox, LineEdit, ListView, ScrollView, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Store, ReadRow } from "store.slint";
+import { Card, Btn } from "widgets.slint";
+
+// colours of the real meter's LCD (yellow-green backlight, dark segments)
+global Lcd {
+    out property <color> ink: #1d260e;
+    out property <color> good: #27c33f;
+    out property <color> ng: #ef2525;
+}
+
+component Ann inherits Text {
+    in property <bool> on;
+    in property <float> k;
+    font-size: 10px * root.k;
+    font-weight: 800;
+    letter-spacing: 0.4px * root.k;
+    color: Lcd.ink.with-alpha(root.on ? 1 : 0.14);
+}
+
+// A key (or lamp, or the socket) on the picture: design rectangle in the 830 x 380 drawing.
+component Key inherits Rectangle {
+    in property <string> id;
+    in property <float> k;
+    in property <length> rx;
+    in property <length> ry;
+    in property <length> rd;
+    in property <bool> round: true;
+    property <length> grow: root.round ? 7px : 4px;
+    property <bool> picked: Store.m-key == root.id;
+    x: (root.rx - root.grow) * root.k;
+    y: (root.ry - root.grow) * root.k;
+    width: (root.rd + 2 * root.grow) * root.k;
+    height: self.width;
+    ring := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.round ? self.width / 2 : 10px * root.k;
+        border-width: root.picked ? max(2px, 3px * root.k) : max(1.5px, 2px * root.k);
+        border-color: root.picked ? Theme.accent : ta.has-hover ? #ffffffd0 : transparent;
+        background: root.picked ? Theme.accent.with-alpha(0.12) : transparent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Store.m-show-key(root.id);
+        }
+    }
+}
+
+component Lamp inherits Rectangle {
+    in property <float> k;
+    in property <length> rx;
+    in property <length> ry;
+    in property <bool> on;
+    in property <color> tint;
+    x: root.rx * root.k;
+    y: root.ry * root.k;
+    width: 12px * root.k;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: root.on ? @radial-gradient(circle, root.tint.brighter(0.9) 0%, root.tint 65%) : transparent;
+    drop-shadow-blur: root.on ? 10px * root.k : 0px;
+    drop-shadow-color: root.tint;
+}
+
+// The KTM-150 front: picture + live LCD, lamps and clickable keys. Width sets the scale.
+export component MeterFace inherits Rectangle {
+    property <float> k: self.width / 830px;
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: @image-url("../assets/ktm150_face.png");
+        image-fit: fill;
+    }
+    // the LCD glass: x 53.2, y 44.2, 267.1 x 147.2
+    lcd := Rectangle {
+        x: 53.2px * root.k;
+        y: 44.2px * root.k;
+        width: 267.1px * root.k;
+        height: 147.2px * root.k;
+        clip: true;
+        // battery mark: the meter does not send its level, so it stays unlit
+        Rectangle {
+            x: 10px * root.k;
+            y: 8px * root.k;
+            width: 20px * root.k;
+            height: 10px * root.k;
+            border-width: max(1px, 1.5px * root.k);
+            border-color: Lcd.ink.with-alpha(0.14);
+            border-radius: 2px * root.k;
+        }
+        Ann { x: 40px * root.k; y: 6px * root.k; k: root.k; text: "PP"; on: Store.lcd-mode == "PP" && !Store.lcd-mem; }
+        Ann { x: 62px * root.k; y: 6px * root.k; k: root.k; text: "PD"; on: false; }
+        Ann { x: 84px * root.k; y: 6px * root.k; k: root.k; text: "C"; on: Store.lcd-mode == "C"; }
+        Ann { x: 98px * root.k; y: 6px * root.k; k: root.k; text: "TRACK"; on: false; }
+        Ann { x: 140px * root.k; y: 6px * root.k; k: root.k; text: "MEM"; on: Store.lcd-mem; }
+        Ann { x: 172px * root.k; y: 6px * root.k; k: root.k; text: "AVE"; on: false; }
+        // unlit segments behind the lit ones, as on the real glass
+        Text {
+            x: 0;
+            y: 26px * root.k;
+            width: parent.width - 18px * root.k;
+            horizontal-alignment: right;
+            text: "8.8.8.8.";
+            font-family: "DSEG7 Classic";
+            font-weight: 700;
+            font-size: 66px * root.k;
+            color: Lcd.ink.with-alpha(0.08);
+        }
+        Text {
+            x: 0;
+            y: 26px * root.k;
+            width: parent.width - 18px * root.k;
+            horizontal-alignment: right;
+            text: Store.lcd-seg;
+            font-family: "DSEG7 Classic";
+            font-weight: 700;
+            font-size: 66px * root.k;
+            color: Lcd.ink;
+        }
+        if Store.lcd-note != "": Text {
+            x: 10px * root.k;
+            y: parent.height - 20px * root.k;
+            width: parent.width * 0.48;
+            text: Store.lcd-note;
+            font-size: 8.5px * root.k;
+            font-weight: 800;
+            color: Lcd.ink;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            x: 0;
+            y: parent.height - 20px * root.k;
+            width: parent.width - 14px * root.k;
+            height: 14px * root.k;
+            alignment: end;
+            spacing: 12px * root.k;
+            Ann { k: root.k; font-size: 11px * root.k; font-weight: 700; text: "lbf·in"; on: Store.lcd-unit == 0; }
+            Ann { k: root.k; font-size: 11px * root.k; font-weight: 700; text: "kgf·cm"; on: Store.lcd-unit == 1; }
+            Ann { k: root.k; font-size: 11px * root.k; font-weight: 700; text: "N·m"; on: Store.lcd-unit == 2; }
+        }
+    }
+    // GOOD / NG follow this app's verdict on the last reading
+    Lamp { k: root.k; rx: 117.2px; ry: 245.8px; tint: Lcd.good; on: Store.lamp == "ok"; }
+    Lamp { k: root.k; rx: 159.2px; ry: 245.8px; tint: Lcd.ng; on: Store.lamp == "ng"; }
+    Key { k: root.k; id: "LAMPS"; rx: 112px; ry: 241px; rd: 64px; round: false; height: 22px * root.k; }
+    Key { k: root.k; id: "UNIT"; rx: 260px; ry: 245.8px; rd: 18px; }
+    Key { k: root.k; id: "DOWN"; rx: 160.4px; ry: 291.4px; rd: 18px; }
+    Key { k: root.k; id: "UP"; rx: 207.5px; ry: 291.4px; rd: 18px; }
+    Key { k: root.k; id: "PRG"; rx: 266.1px; ry: 291.4px; rd: 18px; }
+    Key { k: root.k; id: "MEM"; rx: 148.5px; ry: 323px; rd: 18px; }
+    Key { k: root.k; id: "AVE"; rx: 208.4px; ry: 323px; rd: 18px; }
+    Key { k: root.k; id: "MODE"; rx: 259.1px; ry: 323px; rd: 18px; }
+    Key { k: root.k; id: "CLEAR"; rx: 37.3px; ry: 266px; rd: 46px; }
+    Key { k: root.k; id: "RESET"; rx: 97px; ry: 245.8px; rd: 15px; }
+    Key { k: root.k; id: "SOCKET"; rx: 655.7px; ry: 136.8px; rd: 141.1px; round: false; }
+
+    // how that key is used on the meter (from its manual)
+    if Store.m-key != "": Rectangle {
+        x: parent.width * 0.44;
+        y: parent.height * 0.05;
+        width: min(parent.width * 0.53, 27 * Theme.rem);
+        height: guide.preferred-height;
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #0f172a40;
+        drop-shadow-offset-y: 6px;
+        TouchArea { }
+        guide := VerticalLayout {
+            padding: 0.9 * Theme.rem;
+            padding-top: 0.7 * Theme.rem;
+            spacing: 0.45 * Theme.rem;
+            HorizontalLayout {
+                spacing: 0.5 * Theme.rem;
+                Text {
+                    horizontal-stretch: 1;
+                    text: Store.m-guide-title;
+                    font-size: 1.0 * Theme.rem;
+                    font-weight: 700;
+                    color: Theme.ink;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 1.7 * Theme.rem;
+                    height: 1.7 * Theme.rem;
+                    border-radius: self.width / 2;
+                    background: close.has-hover ? Theme.inner : transparent;
+                    Text {
+                        text: "×";
+                        font-size: 1.2 * Theme.rem;
+                        color: Theme.faint;
+                    }
+                    close := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Store.m-show-key("");
+                        }
+                    }
+                }
+            }
+            Text {
+                text: Store.m-guide-steps;
+                wrap: word-wrap;
+                font-size: 0.88 * Theme.rem;
+                color: Theme.subtle;
+            }
+            Text {
+                text: Store.m-guide-tip;
+                wrap: word-wrap;
+                font-size: 0.82 * Theme.rem;
+                color: Theme.faint;
+            }
+        }
+    }
+}
+
+// one setting line in a card: name on the left, its control on the right, a hairline below
+component Row inherits Rectangle {
+    in property <string> name;
+    in property <string> how;
+    min-height: 2.45 * Theme.rem;
+    HorizontalLayout {
+        spacing: 0.6 * Theme.rem;
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: root.name;
+            color: Theme.subtle;
+            font-size: 0.9 * Theme.rem;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        @children
+        if root.how != "": Text {
+            text: "How";
+            color: how-ta.has-hover ? Theme.accent-hover : Theme.accent;
+            font-size: 0.86 * Theme.rem;
+            font-weight: 600;
+            vertical-alignment: center;
+            how-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    Store.m-show-key(root.how);
+                }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line-soft;
+    }
+}
+
+component Value inherits Text {
+    in property <string> tone;
+    color: root.tone == "ok" ? Theme.ok : root.tone == "ng" ? Theme.ng : root.tone == "wait" ? Theme.wait : Theme.ink;
+    font-weight: root.tone == "" ? 400 : 600;
+    font-size: 0.9 * Theme.rem;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <string> tag;
+    property <color> fg: root.tag == "c" ? #166534 : root.tag == "ng" ? #991b1b : #475569;
+    height: 1.4 * Theme.rem;
+    width: t.preferred-width + 1.1 * Theme.rem;
+    border-radius: self.height / 2;
+    background: root.tag == "c" ? Theme.ok-tint : root.tag == "ng" ? Theme.ng-tint : Theme.inner;
+    t := Text {
+        text: root.text;
+        color: root.fg;
+        font-size: 0.76 * Theme.rem;
+        font-weight: 700;
+    }
+}
+
+export component MeterPage inherits Rectangle {
+    property <length> title-h: 2.2 * Theme.rem;
+    property <length> left-w: (self.width - 2 * Theme.pad - Theme.gap) * 0.62;
+    // the meter is drawn as wide as the column allows, never taller than 60 % of the page
+    property <length> face-w: min(root.left-w, (self.height - 2 * Theme.pad - root.title-h - Theme.gap) * 0.6 * 830 / 380);
+    property <length> face-h: root.face-w * 380 / 830;
+    property <color> link-fg: Store.link-tone == "ok" ? #14532d : Store.link-tone == "bad" ? #7f1d1d : Store.link-tone == "demo" ? #1e3a8a : #78350f;
+    property <color> link-bg: Store.link-tone == "ok" ? Theme.ok-tint : Store.link-tone == "bad" ? Theme.ng-tint : Store.link-tone == "demo" ? Theme.blue-tint : Theme.wait-tint;
+    property <color> link-dot: Store.link-tone == "ok" ? Theme.ok : Store.link-tone == "bad" ? Theme.ng : Store.link-tone == "demo" ? Theme.blue : Theme.wait;
+
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        HorizontalLayout {
+            height: root.title-h;
+            spacing: 0.8 * Theme.rem;
+            Text {
+                text: "Kilews KTM-150";
+                font-size: 1.35 * Theme.rem;
+                font-weight: 700;
+                color: Theme.ink;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                text: "Click a key on the meter to see how to set it there.";
+                color: Theme.faint;
+                font-size: 0.9 * Theme.rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 1.9 * Theme.rem;
+                width: chip.preferred-width;
+                border-radius: self.height / 2;
+                background: root.link-bg;
+                border-width: 1px;
+                border-color: root.link-dot.with-alpha(0.45);
+                chip := HorizontalLayout {
+                    padding-left: 0.8 * Theme.rem;
+                    padding-right: 0.9 * Theme.rem;
+                    spacing: 0.5 * Theme.rem;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 0.6 * Theme.rem;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: root.link-dot;
+                    }
+                    Text {
+                        text: Store.link-text;
+                        color: root.link-fg;
+                        font-size: 0.86 * Theme.rem;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: root.left-w;
+                spacing: Theme.gap;
+                Rectangle {
+                    height: root.face-h;
+                    MeterFace {
+                        x: (parent.width - self.width) / 2;
+                        width: root.face-w;
+                        height: root.face-h;
+                    }
+                }
+                Card {
+                    title: "READINGS FROM THE METER";
+                    hue: Theme.teal;
+                    vertical-stretch: 1;
+                    if Store.m-reads.length == 0: Text {
+                        vertical-stretch: 1;
+                        text: "Nothing yet. Each peak arrives when the meter clears (CLEAR, or auto clear after the load comes off).";
+                        wrap: word-wrap;
+                        color: Theme.faint;
+                        font-size: 0.88 * Theme.rem;
+                        vertical-alignment: top;
+                    }
+                    if Store.m-reads.length > 0: ListView {
+                        vertical-stretch: 1;
+                        for r in Store.m-reads: Rectangle {
+                            height: 2.1 * Theme.rem;
+                            HorizontalLayout {
+                                padding-right: 0.8 * Theme.rem;
+                                spacing: 0.8 * Theme.rem;
+                                Text {
+                                    width: 5.2 * Theme.rem;
+                                    text: r.time;
+                                    color: Theme.faint;
+                                    font-size: 0.86 * Theme.rem;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: r.value;
+                                    color: Theme.ink;
+                                    font-size: 0.9 * Theme.rem;
+                                    vertical-alignment: center;
+                                }
+                                Chip {
+                                    y: (parent.height - self.height) / 2;
+                                    text: r.tag;
+                                    tag: r.tone;
+                                }
+                            }
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: Theme.line-soft;
+                            }
+                        }
+                    }
+                }
+            }
+            // the link and match cards scroll when the window is short
+            side := ScrollView {
+                horizontal-stretch: 1;
+                content-width: self.visible-width;
+                content-height: rcol.preferred-height;
+              rcol := VerticalLayout {
+                width: side.visible-width;
+                spacing: Theme.gap;
+                Card {
+                    title: "RS-232 LINK";
+                    hue: Theme.accent;
+                    Row {
+                        name: "Port";
+                        ComboBox {
+                            width: 14 * Theme.rem;
+                            model: Store.ports;
+                            current-index: Store.m-port;
+                            selected => {
+                                Store.m-pick-port(self.current-index);
+                            }
+                        }
+                    }
+                    Row {
+                        name: "Line settings";
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 1.7 * Theme.rem;
+                            width: line.preferred-width + 1.2 * Theme.rem;
+                            border-radius: Theme.r-sm;
+                            background: Theme.inner;
+                            line := Text {
+                                text: "19200 · 8 · N · 2";
+                                font-family: Theme.mono;
+                                font-size: 0.88 * Theme.rem;
+                                color: Theme.ink;
+                            }
+                        }
+                    }
+                    Row {
+                        name: "Follow the meter when its COM number changes";
+                        Switch {
+                            checked: Store.m-follow;
+                            toggled => {
+                                Store.m-set-follow(self.checked);
+                            }
+                        }
+                    }
+                    Row {
+                        name: "Demo meter (no hardware, for training)";
+                        Switch {
+                            checked: Store.m-demo;
+                            toggled => {
+                                Store.m-set-demo(self.checked);
+                            }
+                        }
+                    }
+                    Row {
+                        name: "Last reading";
+                        Value {
+                            text: Store.m-last;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 0.5 * Theme.rem;
+                        padding-top: 0.3 * Theme.rem;
+                        alignment: start;
+                        Btn {
+                            text: "Refresh ports";
+                            clicked => {
+                                Store.m-refresh();
+                            }
+                        }
+                        if Store.m-running: Btn {
+                            text: "Disconnect";
+                            clicked => {
+                                Store.m-disconnect();
+                            }
+                        }
+                        if !Store.m-running: Btn {
+                            text: "Connect";
+                            kind: "primary";
+                            clicked => {
+                                Store.m-connect();
+                            }
+                        }
+                    }
+                }
+                Card {
+                    title: "MATCH THE METER";
+                    hue: Theme.wait;
+                    Row {
+                        name: "Unit shown on the meter";
+                        how: "UNIT";
+                        ComboBox {
+                            width: 8.5 * Theme.rem;
+                            model: Store.units;
+                            current-index: Store.m-unit;
+                            selected => {
+                                Store.m-set-unit(self.current-index);
+                            }
+                        }
+                    }
+                    Row {
+                        name: "Readings that count";
+                        ComboBox {
+                            width: 13.5 * Theme.rem;
+                            model: Store.dirs;
+                            current-index: Store.m-dir;
+                            selected => {
+                                Store.m-set-dir(self.current-index);
+                            }
+                        }
+                    }
+                    Row {
+                        name: "Mode";
+                        how: "MODE";
+                        Value {
+                            text: Store.m-mode;
+                            tone: Store.m-mode-tone;
+                        }
+                    }
+                    Row {
+                        name: "Auto clear";
+                        how: "PRG";
+                        Value {
+                            text: "0.5C to 1.0C";
+                        }
+                    }
+                    Row {
+                        name: "Output speed";
+                        how: "SPEED";
+                        Value {
+                            text: "01 (computer)";
+                        }
+                    }
+                    Row {
+                        name: "Name in the XML";
+                        LineEdit {
+                            width: 8.5 * Theme.rem;
+
+                            text: Store.m-device;
+                            edited(t) => {
+                                Store.m-set-device(t);
+                            }
+                        }
+                    }
+                }
+              }
+            }
+        }
+    }
+}

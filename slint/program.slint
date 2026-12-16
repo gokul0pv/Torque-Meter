@@ -1,0 +1,283 @@
+// Program (engineer): BU > Model > Station tree with search and tick boxes (tick a parent for all
+// its children) to delete, copy, export or import many programs at once; the form edits one.
+
+import { ListView, ComboBox, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Store, TreeRow } from "store.slint";
+import { Card, Btn, Field, Label, Note, Check, Chevron } from "widgets.slint";
+
+component Cell inherits Text {
+    in property <bool> head;
+    font-size: (head ? 0.75 : 0.9) * Theme.rem;
+    font-weight: head ? 700 : 400;
+    color: head ? Theme.faint : Theme.ink;
+    vertical-alignment: center;
+    overflow: elide;
+    min-width: 0px;
+    preferred-width: 0px;
+}
+
+export component ProgramPage inherits Rectangle {
+    HorizontalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        Card {
+            title: Store.tree-title;
+            hue: Theme.accent;
+            horizontal-stretch: 1;
+            // ---- search + actions
+            HorizontalLayout {
+                spacing: 0.5 * Theme.rem;
+                LineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 10 * Theme.rem;
+                    placeholder-text: "Search BU, Model or Station";
+                    text <=> Store.tree-search;
+                    edited(t) => {
+                        Store.tree-filter(t);
+                    }
+                }
+                Btn {
+                    text: "Expand";
+                    clicked => {
+                        Store.tree-expand(true);
+                    }
+                }
+                Btn {
+                    text: "Collapse";
+                    clicked => {
+                        Store.tree-expand(false);
+                    }
+                }
+                Btn {
+                    text: "Import";
+                    clicked => {
+                        Store.tree-import();
+                    }
+                }
+                Btn {
+                    text: "Export";
+                    enabled: Store.tree-ticked > 0;
+                    clicked => {
+                        Store.tree-export();
+                    }
+                }
+                Btn {
+                    text: "Copy to";
+                    enabled: Store.tree-ticked > 0;
+                    clicked => {
+                        Store.tree-copy();
+                    }
+                }
+                Btn {
+                    text: "Delete";
+                    kind: "danger";
+                    enabled: Store.tree-ticked > 0;
+                    clicked => {
+                        Store.tree-delete();
+                    }
+                }
+            }
+            // ---- header
+            HorizontalLayout {
+                height: 1.9 * Theme.rem;
+                padding-left: 0.6 * Theme.rem;
+                padding-right: 1.4 * Theme.rem;
+                spacing: 0.5 * Theme.rem;
+                HorizontalLayout {
+                    horizontal-stretch: 40;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    spacing: 0.5 * Theme.rem;
+                    Rectangle {
+                        width: 1.2 * Theme.rem;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Check {
+                            state: Store.tree-all;
+                            toggled => {
+                                Store.tree-check-all();
+                            }
+                        }
+                    }
+                    Cell {
+                        head: true;
+                        text: "BU › MODEL › STATION";
+                    }
+                }
+                Cell { head: true; text: "UNIT"; horizontal-stretch: 10; }
+                Cell { head: true; text: "SET"; horizontal-stretch: 9; }
+                Cell { head: true; text: "HI"; horizontal-stretch: 9; }
+                Cell { head: true; text: "LOW"; horizontal-stretch: 9; }
+                Cell { head: true; text: "COUNT"; horizontal-stretch: 8; }
+            }
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+            ListView {
+                vertical-stretch: 1;
+                for r[i] in Store.tree: Rectangle {
+                    height: 2.4 * Theme.rem;
+                    background: r.current ? Theme.blue-tint : rta.has-hover ? Theme.inner : transparent;
+                    rta := TouchArea {
+                        clicked => {
+                            Store.tree-click(i);
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 0.6 * Theme.rem;
+                        padding-right: 1.4 * Theme.rem;
+                        spacing: 0.5 * Theme.rem;
+                        HorizontalLayout {
+                            horizontal-stretch: 40;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            spacing: 0.5 * Theme.rem;
+                            Rectangle {
+                                width: r.level * 1.7 * Theme.rem;
+                            }
+                            Rectangle {
+                                width: 1.2 * Theme.rem;
+                                if r.kids: Chevron {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    down: r.open;
+                                    tint: Theme.subtle;
+                                }
+                                if r.kids: TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        Store.tree-open(i);
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Check {
+                                    state: r.state;
+                                    toggled => {
+                                        Store.tree-check(i);
+                                    }
+                                }
+                            }
+                            Cell {
+                                horizontal-stretch: r.info == "" ? 2 : 1;
+                                text: r.label;
+                                font-weight: r.level < 2 ? 800 : 600;
+                                color: r.level == 0 ? Theme.accent : Theme.ink;
+                            }
+                            Cell {
+                                horizontal-stretch: r.info == "" ? 0 : 1;
+                                visible: r.info != "";
+                                text: r.info;
+                                color: Theme.faint;
+                                font-size: 0.8 * Theme.rem;
+                            }
+                        }
+                        Cell { text: r.unit; horizontal-stretch: 10; }
+                        Cell { text: r.set; horizontal-stretch: 9; }
+                        Cell { text: r.hi; horizontal-stretch: 9; }
+                        Cell { text: r.low; horizontal-stretch: 9; }
+                        Cell { text: r.count; horizontal-stretch: 8; }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.line-soft;
+                    }
+                }
+            }
+            if Store.tree.length == 0: Text {
+                text: Store.tree-search != "" ? "Nothing matches the search" : "No programs yet · fill in the form on the right and press Save";
+                color: Theme.faint;
+                horizontal-alignment: center;
+            }
+        }
+        Card {
+            title: Store.prog-sel >= 0 ? "EDIT PROGRAM" : "NEW PROGRAM";
+            hue: Theme.orange;
+            width: 25 * Theme.rem;
+            Field {
+                label: "BU";
+                text <=> Store.f-bu;
+                placeholder: "e.g. CISCO";
+            }
+            Field {
+                label: "MODEL";
+                text <=> Store.f-model;
+            }
+            Field {
+                label: "STATION";
+                text <=> Store.f-station;
+            }
+            VerticalLayout {
+                spacing: 0.25 * Theme.rem;
+                Label {
+                    text: "TORQUE UNIT";
+                }
+                ComboBox {
+                    model: Store.units;
+                    current-index <=> Store.f-unit;
+                }
+            }
+            Field {
+                label: "SET TORQUE";
+                text <=> Store.f-set;
+            }
+            Field {
+                label: "HI TORQUE";
+                text <=> Store.f-max;
+            }
+            Field {
+                label: "LOW TORQUE";
+                text <=> Store.f-low;
+            }
+            VerticalLayout {
+                spacing: 0.25 * Theme.rem;
+                Label {
+                    text: "NO. OF COUNT (readings per cycle)";
+                }
+                ComboBox {
+                    model: ["1", "2", "3", "4", "5"];
+                    current-index <=> Store.f-count;
+                }
+            }
+            Note {
+                text: Store.prog-note;
+                tone: Store.prog-note-tone;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 0.5 * Theme.rem;
+                Btn {
+                    text: "New";
+                    clicked => {
+                        Store.prog-new();
+                    }
+                }
+                Btn {
+                    text: "Delete";
+                    kind: "danger";
+                    enabled: Store.prog-sel >= 0;
+                    clicked => {
+                        Store.prog-delete();
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                Btn {
+                    text: "Save";
+                    kind: "primary";
+                    clicked => {
+                        Store.prog-save();
+                    }
+                }
+            }
+        }
+    }
+}

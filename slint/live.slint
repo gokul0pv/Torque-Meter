@@ -1,0 +1,525 @@
+// Live: pick BU / Model / Station, the meter twin, 1st..5th torque + average, verdict and three charts.
+// Open to everyone (no password).
+
+import { Button, LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Store, BoxData, Fact } from "store.slint";
+import { Card, Btn, Tile, Label, SearchPick } from "widgets.slint";
+import { Chart } from "chart.slint";
+
+component Lamp inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> on;
+    in property <color> color;
+    spacing: 0.35 * Theme.rem;
+    Rectangle {
+        width: 0.95 * Theme.rem;
+        height: 0.95 * Theme.rem;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: root.on ? root.color : root.color.darker(0.65).with-alpha(0.35);
+        drop-shadow-blur: root.on ? 8px : 0px;
+        drop-shadow-color: root.color;
+    }
+    Text {
+        text: root.text;
+        font-size: 0.78 * Theme.rem;
+        font-weight: 800;
+        color: root.on ? Theme.ink : Theme.faint;
+        vertical-alignment: center;
+    }
+}
+
+component Seg inherits Text {
+    in property <bool> on;
+    font-size: 0.8 * Theme.rem;
+    font-weight: 800;
+    color: Theme.lcd-ink.with-alpha(root.on ? 1 : 0.16);
+}
+
+// A copy of the meter's own face: the last value it sent, its mode, unit and the GOOD/NG lamps.
+component MeterTwin inherits Rectangle {
+    border-radius: 1.3 * Theme.rem;
+    background: @linear-gradient(180deg, Theme.body-top 0%, Theme.body-bottom 100%);
+    border-width: 2px;
+    border-color: #9aa3b1;
+    drop-shadow-blur: 10px;
+    drop-shadow-color: #0000002a;
+    drop-shadow-offset-y: 3px;
+    VerticalLayout {
+        padding: 1.0 * Theme.rem;
+        spacing: 0.8 * Theme.rem;
+        HorizontalLayout {
+            Text {
+                text: "KILEWS · KTM-150";
+                font-size: 0.85 * Theme.rem;
+                font-weight: 800;
+                letter-spacing: 0.15 * Theme.rem;
+                color: Theme.subtle;
+                vertical-alignment: center;
+            }
+            Rectangle { }
+            HorizontalLayout {
+                spacing: 0.8 * Theme.rem;
+                Lamp {
+                    text: "GOOD";
+                    on: Store.lamp == "ok";
+                    color: #22c55e;
+                }
+                Lamp {
+                    text: "NG";
+                    on: Store.lamp == "ng";
+                    color: #ef4444;
+                }
+            }
+        }
+        Rectangle {
+            border-radius: 0.6 * Theme.rem;
+            border-width: 3px;
+            border-color: #4b5563;
+            background: Theme.lcd;
+            min-height: 8.5 * Theme.rem;
+            max-height: 10.5 * Theme.rem;
+            VerticalLayout {
+                padding: 0.7 * Theme.rem;
+                padding-left: 0.9 * Theme.rem;
+                padding-right: 0.9 * Theme.rem;
+                HorizontalLayout {
+                    spacing: 0.6 * Theme.rem;
+                    Seg {
+                        text: "PP";
+                        on: Store.lcd-mode == "PP";
+                    }
+                    Seg {
+                        text: "PD";
+                        on: false;
+                    }
+                    Seg {
+                        text: "C";
+                        on: Store.lcd-mode == "C";
+                    }
+                    Seg {
+                        text: "TRACK";
+                        on: false;
+                    }
+                    Rectangle { }
+                    Seg {
+                        text: "MEM";
+                        on: Store.lcd-mem;
+                    }
+                }
+                if Store.lcd-note != "": Rectangle {
+                    height: 1.5 * Theme.rem;
+                    border-radius: 0.3 * Theme.rem;
+                    background: #b91c1c;
+                    Text {
+                        text: Store.lcd-note;
+                        color: #ffffff;
+                        font-size: 0.78 * Theme.rem;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                Text {
+                    vertical-stretch: 1;
+                    text: Store.lcd;
+                    font-family: Theme.mono;
+                    font-weight: 700;
+                    font-size: 4.4 * Theme.rem;
+                    color: Theme.lcd-ink;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    spacing: 0.8 * Theme.rem;
+                    alignment: end;
+                    Seg {
+                        text: "lbf·in";
+                        on: Store.lcd-unit == 0;
+                    }
+                    Seg {
+                        text: "kgf·cm";
+                        on: Store.lcd-unit == 1;
+                    }
+                    Seg {
+                        text: "N·m";
+                        on: Store.lcd-unit == 2;
+                    }
+                }
+            }
+        }
+        Rectangle {
+            background: Theme.surface;
+            border-radius: 0.7 * Theme.rem;
+            border-width: 1px;
+            border-color: Theme.line;
+            vertical-stretch: 1;
+            ListView {
+                x: 0.4 * Theme.rem;
+                y: 0.4 * Theme.rem;
+                width: parent.width - 0.8 * Theme.rem;
+                height: parent.height - 0.8 * Theme.rem;
+                for f in Store.twin-facts: Rectangle {
+                    height: 1.85 * Theme.rem;
+                    HorizontalLayout {
+                        padding-left: 0.3 * Theme.rem;
+                        padding-right: 0.9 * Theme.rem;
+                        spacing: 0.5 * Theme.rem;
+                        Text {
+                            text: f.name;
+                            color: Theme.faint;
+                            font-size: 0.82 * Theme.rem;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: f.value;
+                            color: f.tone == "" ? Theme.ink : Theme.tone(f.tone);
+                            font-size: 0.82 * Theme.rem;
+                            font-weight: 700;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.line-soft;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component BoxTile inherits Rectangle {
+    in property <BoxData> data;
+    property <bool> solid: data.tone == "avg-ok" || data.tone == "avg-ng";
+    property <color> fg: solid ? #ffffff : Theme.ink;
+    horizontal-stretch: 1;
+    border-radius: Theme.r-lg;
+    background: !data.active ? Theme.inner
+        : data.tone == "ok" ? Theme.ok-tint
+        : data.tone == "ng" ? Theme.ng-tint
+        : data.tone == "avg-ok" ? Theme.ok
+        : data.tone == "avg-ng" ? Theme.ng
+        : Theme.surface;
+    border-width: data.current ? 3px : 1px;
+    border-color: data.current ? Theme.accent : data.tone == "ng" ? Theme.ng : Theme.line;
+    opacity: data.active ? 1 : 0.45;
+    VerticalLayout {
+        padding: 0.5 * Theme.rem;
+        spacing: 0.05 * Theme.rem;
+        alignment: center;
+        Text {
+            text: root.data.title;
+            font-size: 0.85 * Theme.rem;
+            font-weight: 800;
+            color: root.solid ? #ffffff : Theme.subtle;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.data.value;
+            font-family: Theme.mono;
+            font-size: 2.0 * Theme.rem;
+            font-weight: 700;
+            color: root.data.tone == "ng" ? Theme.ng : root.fg;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.data.sub;
+            font-size: 0.72 * Theme.rem;
+            color: root.solid ? #ffffffd0 : Theme.faint;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component LivePage inherits Rectangle {
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        // ---- selection + fixed values
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.r-lg;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 0.7 * Theme.rem;
+                spacing: 0.6 * Theme.rem;
+              HorizontalLayout {
+                spacing: 0.8 * Theme.rem;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 9 * Theme.rem;
+                    preferred-width: clamp(bcm.preferred-width + 3 * Theme.rem, 13 * Theme.rem, 40 * Theme.rem);
+                    spacing: 0.25 * Theme.rem;
+                    Label {
+                        text: Store.barcode != "" ? "SCREWDRIVER SN · TAKEN" : "SCREWDRIVER SN · TYPE FIRST";
+                        color: Store.barcode != "" ? Theme.ok : Theme.wait;
+                    }
+                    // a row like the BU / Model / Station pickers, so the SN box lines up with them;
+                    // the hidden text that sizes the column sits beside the box, not under it
+                    HorizontalLayout {
+                        spacing: 0;
+                        bc := LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> Store.barcode-text;
+                            placeholder-text: "Type the screwdriver SN";
+                            accepted(t) => {
+                                Store.barcode-entered(t);
+                            }
+                        }
+                        Rectangle {
+                            width: 0px;
+                            bcm := Text {
+                                visible: false;
+                                text: Store.barcode-text;
+                            }
+                        }
+                    }
+                }
+                bu := SearchPick {
+                    horizontal-stretch: 1;
+                    min-width: 8 * Theme.rem;
+                    preferred-width: clamp(self.text-width + 5 * Theme.rem, 11 * Theme.rem, 40 * Theme.rem);
+                    label: "BU";
+                    text <=> Store.bu-text;
+                    open: Store.search-level == 0;
+                    typed(t) => {
+                        Store.search(0, t);
+                    }
+                    focused => {
+                        Store.search(0, "");
+                    }
+                    accepted => {
+                        Store.search-accept(0);
+                    }
+                }
+                md := SearchPick {
+                    horizontal-stretch: 1;
+                    min-width: 8 * Theme.rem;
+                    preferred-width: clamp(self.text-width + 5 * Theme.rem, 11 * Theme.rem, 40 * Theme.rem);
+                    label: "MODEL";
+                    text <=> Store.model-text;
+                    open: Store.search-level == 1;
+                    typed(t) => {
+                        Store.search(1, t);
+                    }
+                    focused => {
+                        Store.search(1, "");
+                    }
+                    accepted => {
+                        Store.search-accept(1);
+                    }
+                }
+                st := SearchPick {
+                    horizontal-stretch: 1;
+                    min-width: 8 * Theme.rem;
+                    preferred-width: clamp(self.text-width + 5 * Theme.rem, 11 * Theme.rem, 40 * Theme.rem);
+                    label: "STATION";
+                    text <=> Store.station-text;
+                    open: Store.search-level == 2;
+                    typed(t) => {
+                        Store.search(2, t);
+                    }
+                    focused => {
+                        Store.search(2, "");
+                    }
+                    accepted => {
+                        Store.search-accept(2);
+                    }
+                }
+              }
+              HorizontalLayout {
+                spacing: 0.6 * Theme.rem;
+                for f[i] in Store.fixed: Tile {
+                    name: f.name;
+                    value: f.value;
+                    hue: i == 0 ? Theme.teal : i == 1 ? Theme.accent : i == 4 ? Theme.violet : Theme.ng;
+                }
+              }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.gap;
+            vertical-stretch: 1;
+            MeterTwin {
+                width: 21 * Theme.rem;
+            }
+            VerticalLayout {
+                spacing: Theme.gap;
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    spacing: 0.6 * Theme.rem;
+                    height: 6.2 * Theme.rem;
+                    for b in Store.boxes: BoxTile {
+                        data: b;
+                    }
+                }
+                // ---- verdict banner
+                Rectangle {
+                    height: 3.8 * Theme.rem;
+                    border-radius: Theme.r-lg;
+                    background: Store.verdict == "OK" ? Theme.ok : Store.verdict == "NG" ? Theme.ng : Theme.surface;
+                    border-width: Store.verdict == "" ? 1px : 0px;
+                    border-color: Theme.line;
+                    HorizontalLayout {
+                        padding-left: 1.0 * Theme.rem;
+                        padding-right: 0.7 * Theme.rem;
+                        spacing: 1.0 * Theme.rem;
+                        Text {
+                            text: Store.verdict != "" ? Store.verdict : Store.stage;
+                            font-size: Store.verdict != "" ? 2.2 * Theme.rem : 1.3 * Theme.rem;
+                            font-weight: 900;
+                            letter-spacing: 0.1 * Theme.rem;
+                            color: Store.verdict != "" ? #ffffff : Theme.accent;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: Store.status-text;
+                            font-size: 0.95 * Theme.rem;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            color: Store.verdict != "" ? #ffffff : Theme.tone(Store.status-tone);
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 0.5 * Theme.rem;
+                                Btn {
+                                    text: "Undo last";
+                                    kind: Store.verdict != "" ? "dark" : "plain";
+                                    clicked => {
+                                        Store.undo-box();
+                                    }
+                                }
+                                Btn {
+                                    text: "Reset cycle";
+                                    kind: Store.verdict != "" ? "dark" : "plain";
+                                    clicked => {
+                                        Store.reset-cycle();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.gap;
+                    vertical-stretch: 1;
+                    Card {
+                        title: "THIS CYCLE";
+                        hue: Theme.accent;
+                        horizontal-stretch: 1.15;
+                        preferred-width: 0px;
+                        min-width: 12 * Theme.rem;
+                        Chart {
+                            chart-id: "cycle";
+                            data: Store.ch-cycle;
+                        }
+                    }
+                    Card {
+                        title: "AVERAGE · LAST 30 CYCLES";
+                        hue: Theme.orange;
+                        horizontal-stretch: 1.35;
+                        preferred-width: 0px;
+                        min-width: 12 * Theme.rem;
+                        Chart {
+                            chart-id: "trend";
+                            data: Store.ch-trend;
+                        }
+                    }
+                    Card {
+                        title: "SPREAD · LAST 100 READINGS";
+                        hue: Theme.violet;
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        min-width: 12 * Theme.rem;
+                        Chart {
+                            chart-id: "hist";
+                            data: Store.ch-hist;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // ---- the search list under the active picker (drawn over the page)
+    property <int> bf: Store.barcode-focus;
+    changed bf => {
+        bc.focus();
+    }
+    Timer {
+        interval: 250ms;
+        running: true;
+        triggered => {
+            bc.focus();
+            self.running = false;
+        }
+    }
+    property <length> lx: (Store.search-level == 0 ? bu.fx : Store.search-level == 1 ? md.fx : st.fx) - root.absolute-position.x;
+    property <length> ly: (Store.search-level == 0 ? bu.fy : Store.search-level == 1 ? md.fy : st.fy) - root.absolute-position.y
+        + (Store.search-level == 0 ? bu.fh : Store.search-level == 1 ? md.fh : st.fh) + 4px;
+    property <length> lw: max(Store.search-level == 0 ? bu.fw : Store.search-level == 1 ? md.fw : st.fw, 16 * Theme.rem);
+    if Store.search-level >= 0: TouchArea {
+        clicked => {
+            Store.search-close();
+        }
+    }
+    if Store.search-level >= 0: Rectangle {
+        x: root.lx;
+        y: root.ly;
+        width: root.lw;
+        height: min(max(Store.search-items.length, 1) * 2.3 * Theme.rem + 0.8 * Theme.rem, 20 * Theme.rem);
+        background: Theme.surface;
+        border-radius: Theme.r-md;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #0004;
+        drop-shadow-offset-y: 4px;
+        clip: true;
+        ListView {
+            x: 0.4 * Theme.rem;
+            y: 0.4 * Theme.rem;
+            width: parent.width - 0.8 * Theme.rem;
+            height: parent.height - 0.8 * Theme.rem;
+            for item[i] in Store.search-items: Rectangle {
+                height: 2.3 * Theme.rem;
+                border-radius: Theme.r-sm;
+                background: ita.has-hover ? Theme.blue-tint : transparent;
+                Text {
+                    x: 0.7 * Theme.rem;
+                    width: parent.width - 1.4 * Theme.rem;
+                    height: parent.height;
+                    text: item;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    color: Theme.ink;
+                }
+                ita := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        Store.search-pick(Store.search-level, i);
+                    }
+                }
+            }
+        }
+        if Store.search-items.length == 0: Text {
+            x: 0.9 * Theme.rem;
+            height: parent.height;
+            text: Store.search-note;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+    }
+
+}

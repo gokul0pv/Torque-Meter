@@ -1,0 +1,6 @@
+target/
+dist/
+data/
+XMLFiles/
+smart_torque_meter.json
+*.tmp

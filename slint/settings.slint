@@ -1,0 +1,227 @@
+// Settings (engineer): folders, XML, password, shifts, testing, about. The meter is on the Torque Meter tab.
+
+import { ComboBox, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Store } from "store.slint";
+import { Card, Btn, Field, Label, Note } from "widgets.slint";
+
+export component SettingsPage inherits Rectangle {
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        HorizontalLayout {
+            spacing: Theme.gap;
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: Theme.gap;
+                horizontal-stretch: 1;
+                Card {
+                    title: "FOLDERS";
+                    hue: Theme.accent;
+                    HorizontalLayout {
+                        spacing: 0.5 * Theme.rem;
+                        alignment: stretch;
+                        Field {
+                            horizontal-stretch: 1;
+                            label: "DATA FOLDER · programs, history (CSV), raw logs";
+                            text <=> Store.s-data;
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            Btn {
+                                text: "Browse";
+                                clicked => {
+                                    Store.s-browse-data();
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 0.5 * Theme.rem;
+                        Field {
+                            horizontal-stretch: 1;
+                            label: "XML FOLDER · <Station>.xml, one entry per cycle (a network share is fine)";
+                            text <=> Store.s-xml;
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            Btn {
+                                text: "Browse";
+                                clicked => {
+                                    Store.s-browse-xml();
+                                }
+                            }
+                        }
+                    }
+                    Switch {
+                        text: "Write XML files";
+                        checked <=> Store.s-xml-on;
+                    }
+                    Switch {
+                        text: "Only for OK cycles (off: NG cycles get an XML too, Status NG)";
+                        enabled: Store.s-xml-on;
+                        checked <=> Store.s-xml-ok;
+                    }
+                }
+                Card {
+                    title: "ENGINEER PASSWORD";
+                    hue: Theme.ng;
+                    Text {
+                        text: "Program, Torque Meter, Analyse, Raw and Settings need this password. Leave empty to keep the current one.";
+                        wrap: word-wrap;
+                        color: Theme.faint;
+                        font-size: 0.85 * Theme.rem;
+                    }
+                    HorizontalLayout {
+                        spacing: 0.6 * Theme.rem;
+                        Field {
+                            label: "NEW PASSWORD";
+                            password: true;
+                            text <=> Store.s-pw;
+                        }
+                        Field {
+                            label: "REPEAT";
+                            password: true;
+                            text <=> Store.s-pw2;
+                        }
+                    }
+                }
+                Card {
+                    title: "SHIFT · " + Store.s-shift-now;
+                    hue: Theme.orange;
+                    HorizontalLayout {
+                        spacing: 0.5 * Theme.rem;
+                        Field {
+                            label: "A STARTS AFTER";
+                            text <=> Store.s-shift-a;
+                            placeholder: "07:00";
+                        }
+                        Field {
+                            label: "B STARTS AFTER";
+                            text <=> Store.s-shift-b;
+                            placeholder: "15:00";
+                        }
+                        Field {
+                            label: "C STARTS AFTER";
+                            text <=> Store.s-shift-c;
+                            placeholder: "23:00";
+                        }
+                    }
+                    Switch {
+                        text: "Set the shift and date by hand (instead of the clock)";
+                        checked <=> Store.s-shift-manual;
+                    }
+                    if Store.s-shift-manual: HorizontalLayout {
+                        spacing: 0.5 * Theme.rem;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 0.25 * Theme.rem;
+                            Label {
+                                text: "SHIFT";
+                            }
+                            ComboBox {
+                                model: ["A", "B", "C"];
+                                current-index <=> Store.s-shift-pick;
+                            }
+                        }
+                        Field {
+                            horizontal-stretch: 1;
+                            label: "SHIFT DATE (YYYY-MM-DD, empty = today)";
+                            text <=> Store.s-shift-date;
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+            VerticalLayout {
+                spacing: Theme.gap;
+                horizontal-stretch: 1;
+                Card {
+                    title: "TESTING";
+                    hue: Theme.ng;
+                    HorizontalLayout {
+                        spacing: 0.6 * Theme.rem;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Dummy XML: type every value by hand (time and date too) and save an XML where you choose.";
+                            wrap: word-wrap;
+                            color: Theme.faint;
+                            font-size: 0.85 * Theme.rem;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                text: "Dummy XML…";
+                                clicked => {
+                                    Store.page = "dummy";
+                                }
+                            }
+                        }
+                    }
+                }
+                Card {
+                    title: "ABOUT";
+                    hue: Theme.violet;
+                    HorizontalLayout {
+                        spacing: 1.0 * Theme.rem;
+                        Image {
+                            source: @image-url("../assets/logo.png");
+                            width: 5.2 * Theme.rem;
+                            height: 5.2 * Theme.rem;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 0.2 * Theme.rem;
+                            Text {
+                                text: "Smart Torque Meter " + Store.version;
+                                font-size: 1.15 * Theme.rem;
+                                font-weight: 800;
+                                color: Theme.ink;
+                            }
+                            Text {
+                                text: "Author · Gokul PV";
+                                color: Theme.subtle;
+                            }
+                            Text {
+                                text: "Kilews KTM torque meter check station";
+                                color: Theme.faint;
+                                font-size: 0.8 * Theme.rem;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            Note {
+                horizontal-stretch: 1;
+                text: Store.s-note;
+                tone: Store.s-note-tone;
+            }
+            Rectangle {
+                horizontal-stretch: Store.s-note == "" ? 1 : 0;
+            }
+            Btn {
+                text: "Undo changes";
+                clicked => {
+                    Store.s-reload();
+                }
+            }
+            Btn {
+                text: "Save settings";
+                kind: "primary";
+                clicked => {
+                    Store.s-save();
+                }
+            }
+        }
+    }
+}

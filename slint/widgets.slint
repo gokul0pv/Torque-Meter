@@ -1,0 +1,320 @@
+// Small building blocks shared by the screens.
+
+import { LineEdit, ComboBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component Card inherits Rectangle {
+    in property <string> title;
+    in property <color> hue: Theme.accent;
+    background: Theme.surface;
+    border-radius: Theme.r-lg;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    VerticalLayout {
+        padding: 0.8 * Theme.rem;
+        padding-top: 0.75 * Theme.rem;
+        spacing: 0.45 * Theme.rem;
+        if root.title != "": HorizontalLayout {
+            spacing: 0.5 * Theme.rem;
+            Rectangle {
+                width: 0.8 * Theme.rem;
+                height: 0.8 * Theme.rem;
+                y: (parent.height - self.height) / 2;
+                border-radius: 0.2 * Theme.rem;
+                background: root.hue;
+            }
+            Text {
+                text: root.title;
+                font-size: 0.78 * Theme.rem;
+                font-weight: 700;
+                color: Theme.faint;
+                letter-spacing: 0.05 * Theme.rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        @children
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 3px;
+        background: root.hue;
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    // plain, primary, danger, dark
+    in property <string> kind: "plain";
+    in property <bool> enabled: true;
+    callback clicked;
+    min-width: t.preferred-width + 1.8 * Theme.rem;
+    height: 2.3 * Theme.rem;
+    horizontal-stretch: 0;
+    border-radius: Theme.r-md;
+    opacity: root.enabled ? 1 : 0.5;
+    background: kind == "primary" ? (ta.has-hover && enabled ? Theme.accent-hover : Theme.accent)
+        : kind == "danger" ? (ta.has-hover && enabled ? #b91c1c : Theme.ng)
+        : kind == "dark" ? (ta.has-hover ? #374151 : #2b3544)
+        : (ta.has-hover && enabled ? Theme.inner : Theme.surface);
+    border-width: kind == "plain" ? 1px : 0px;
+    border-color: Theme.line;
+    t := Text {
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        color: kind == "plain" ? Theme.ink : #ffffff;
+        font-weight: 600;
+        font-size: 0.9 * Theme.rem;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component Tile inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <color> hue: Theme.blue;
+    in property <length> value-size: 1.35 * Theme.rem;
+    background: Theme.inner;
+    border-radius: Theme.r-md;
+    min-width: 6.5 * Theme.rem;
+    horizontal-stretch: 1;
+    Rectangle {
+        x: 0;
+        width: 4px;
+        height: parent.height;
+        background: root.hue;
+    }
+    VerticalLayout {
+        padding: 0.45 * Theme.rem;
+        padding-left: 0.85 * Theme.rem;
+        spacing: 0.1 * Theme.rem;
+        alignment: center;
+        Text {
+            text: root.name;
+            font-size: 0.72 * Theme.rem;
+            font-weight: 700;
+            color: Theme.faint;
+            overflow: elide;
+        }
+        Text {
+            text: root.value;
+            font-family: Theme.mono;
+            font-size: root.value-size;
+            font-weight: 700;
+            color: Theme.ink;
+            overflow: elide;
+        }
+    }
+}
+
+export component Label inherits Text {
+    font-size: 0.78 * Theme.rem;
+    font-weight: 700;
+    color: Theme.faint;
+}
+
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <bool> password;
+    in property <string> placeholder;
+    callback accepted();
+    spacing: 0.25 * Theme.rem;
+    Label {
+        text: root.label;
+    }
+    LineEdit {
+        text <=> root.text;
+        placeholder-text: root.placeholder;
+        input-type: root.password ? InputType.password : InputType.text;
+        accepted => {
+            root.accepted();
+        }
+    }
+}
+
+export component Pick inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> model;
+    in-out property <int> index;
+    callback picked(int);
+    spacing: 0.25 * Theme.rem;
+    Label {
+        text: root.label;
+    }
+    ComboBox {
+        model: root.model;
+        current-index <=> root.index;
+        selected(v) => {
+            root.picked(self.current-index);
+        }
+    }
+}
+
+export component Note inherits Rectangle {
+    in property <string> text;
+    in property <string> tone;
+    visible: root.text != "";
+    height: root.text == "" ? 0px : t.preferred-height + 0.9 * Theme.rem;
+    border-radius: Theme.r-md;
+    background: Theme.tint(root.tone);
+    t := Text {
+        x: 0.7 * Theme.rem;
+        width: root.width - 1.4 * Theme.rem;
+        y: (root.height - self.height) / 2;
+        text: root.text;
+        wrap: word-wrap;
+        color: Theme.tone(root.tone);
+        font-size: 0.85 * Theme.rem;
+        font-weight: 600;
+    }
+}
+
+export component Lock inherits Rectangle {
+    in property <color> tint: #9ca3af;
+    width: 0.75 * Theme.rem;
+    height: 0.85 * Theme.rem;
+    Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height * 0.5;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        commands: "M 2.5 6 L 2.5 3.5 A 2.5 2.5 0 0 1 7.5 3.5 L 7.5 6";
+        stroke: root.tint;
+        stroke-width: 1.5px;
+    }
+    Rectangle {
+        y: root.height * 0.42;
+        height: root.height * 0.58;
+        border-radius: 2px;
+        background: root.tint;
+    }
+}
+
+export component Chevron inherits Path {
+    in property <bool> down: true;
+    in property <color> tint: Theme.faint;
+    width: 0.8 * Theme.rem;
+    height: 0.8 * Theme.rem;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: root.down ? "M 2 3.5 L 5 6.5 L 8 3.5" : "M 3.5 2 L 6.5 5 L 3.5 8";
+    stroke: root.tint;
+    stroke-width: 1.6px;
+}
+
+// A text box with a drop-down list: type to search, Enter takes the first match.
+export component SearchPick inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <bool> open;
+    in property <bool> enabled: true;
+    out property <length> fx: field.absolute-position.x;
+    out property <length> fy: field.absolute-position.y;
+    out property <length> fw: row.width;
+    out property <length> fh: field.height;
+    // the width the current text needs (the Live row sizes the box from it)
+    out property <length> text-width: measure.preferred-width;
+    callback typed(string);
+    callback focused();
+    callback accepted();
+    public function focus-field() {
+        field.focus();
+    }
+    spacing: 0.25 * Theme.rem;
+    Label {
+        text: root.label;
+    }
+    row := HorizontalLayout {
+        spacing: 0;
+        field := LineEdit {
+            horizontal-stretch: 1;
+            enabled: root.enabled;
+            text <=> root.text;
+            placeholder-text: "Type to search";
+            edited(t) => {
+                root.typed(t);
+            }
+            accepted(t) => {
+                root.accepted();
+            }
+            changed has-focus => {
+                if self.has-focus {
+                    self.select-all();
+                    root.focused();
+                }
+            }
+        }
+        Rectangle {
+            width: 2.2 * Theme.rem;
+            border-radius: Theme.r-sm;
+            background: ta.has-hover ? Theme.inner : transparent;
+            Chevron {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                down: !root.open;
+            }
+            measure := Text {
+                visible: false;
+                text: root.text;
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    field.focus();
+                    root.focused();
+                }
+            }
+        }
+    }
+}
+
+// Tick box with three states: 0 empty, 1 some (dash), 2 all (tick).
+export component Check inherits Rectangle {
+    in property <int> state;
+    callback toggled();
+    width: 1.15 * Theme.rem;
+    height: 1.15 * Theme.rem;
+    border-radius: 0.25 * Theme.rem;
+    border-width: root.state == 0 ? 1.5px : 0px;
+    border-color: #6b7280;
+    background: root.state == 0 ? Theme.surface : Theme.accent;
+    if root.state == 2: Path {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 2.3 5.2 L 4.2 7.1 L 7.8 3.2";
+        stroke: #ffffff;
+        stroke-width: 1.8px;
+    }
+    if root.state == 1: Rectangle {
+        x: root.width * 0.25;
+        y: (root.height - 2px) / 2;
+        width: root.width * 0.5;
+        height: 2px;
+        background: #ffffff;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled();
+        }
+    }
+}

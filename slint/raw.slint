@@ -1,0 +1,113 @@
+// Raw (engineer): every line the meter sent, decoded and as bytes, newest first.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Store, LineData } from "store.slint";
+import { Card, Btn } from "widgets.slint";
+
+export component RawPage inherits Rectangle {
+    VerticalLayout {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            Text {
+                horizontal-stretch: 1;
+                text: Store.raw-note;
+                color: Theme.subtle;
+                font-size: 0.88 * Theme.rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Btn {
+                text: Store.raw-paused ? "Resume" : "Pause";
+                kind: Store.raw-paused ? "primary" : "plain";
+                clicked => {
+                    Store.raw-paused = !Store.raw-paused;
+                }
+            }
+            Btn {
+                text: "Clear";
+                clicked => {
+                    Store.raw-clear();
+                }
+            }
+            Btn {
+                text: "Log folder";
+                clicked => {
+                    Store.open-logs();
+                }
+            }
+        }
+        list := Card {
+            title: "METER LINES · NEWEST FIRST";
+            hue: Theme.teal;
+            vertical-stretch: 1;
+            HorizontalLayout {
+                height: 1.6 * Theme.rem;
+                padding-left: 0.6 * Theme.rem;
+                for h[i] in ["TIME", "KIND", "DECODED", "BYTES (HEX)"]: Text {
+                    horizontal-stretch: i == 0 ? 12 : i == 1 ? 10 : i == 2 ? 34 : 44;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    text: h;
+                    font-size: 0.75 * Theme.rem;
+                    font-weight: 700;
+                    color: Theme.faint;
+                    vertical-alignment: center;
+                }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for l in Store.raw: Rectangle {
+                    height: 1.75 * Theme.rem;
+                    HorizontalLayout {
+                        padding-left: 0.6 * Theme.rem;
+                        Text {
+                            horizontal-stretch: 12;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            text: l.time;
+                            font-family: Theme.mono;
+                            font-size: 0.82 * Theme.rem;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 10;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            text: l.kind;
+                            font-size: 0.82 * Theme.rem;
+                            font-weight: 700;
+                            color: Theme.tone(l.tone);
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 34;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            text: l.text;
+                            font-family: Theme.mono;
+                            font-size: 0.82 * Theme.rem;
+                            color: Theme.ink;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            horizontal-stretch: 44;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            text: l.hex;
+                            font-family: Theme.mono;
+                            font-size: 0.75 * Theme.rem;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

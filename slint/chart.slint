@@ -1,0 +1,104 @@
+// A chart drawn from paths and shapes that src/charts.rs computes in this element's own pixels.
+
+import { Theme } from "theme.slint";
+import { Store, ChartData } from "store.slint";
+
+component Layer inherits Path {
+    in property <length> w;
+    in property <length> h;
+    x: 0;
+    y: 0;
+    width: w;
+    height: h;
+    viewbox-width: max(w / 1px, 1);
+    viewbox-height: max(h / 1px, 1);
+    fit: fill;
+}
+
+export component Chart inherits Rectangle {
+    in property <string> chart-id;
+    in property <ChartData> data;
+    min-height: 7 * Theme.rem;
+    vertical-stretch: 1;
+    clip: true;
+    property <length> w: self.width;
+    property <length> h: self.height;
+    changed w => {
+        Store.chart-size(root.chart-id, root.w, root.h);
+    }
+    changed h => {
+        Store.chart-size(root.chart-id, root.w, root.h);
+    }
+    init => {
+        Store.chart-size(root.chart-id, root.w, root.h);
+    }
+
+    if root.data.band: Rectangle {
+        x: root.data.band-x;
+        y: root.data.band-y;
+        width: root.data.band-w;
+        height: root.data.band-h;
+        background: Theme.ok.with-alpha(0.10);
+    }
+    Layer {
+        w: root.w;
+        h: root.h;
+        commands: root.data.grid;
+        stroke: Theme.line-soft;
+        stroke-width: 1px;
+    }
+    for b in root.data.bars: Rectangle {
+        x: b.x;
+        y: b.y;
+        width: b.w;
+        height: b.h;
+        border-radius: 3px;
+        background: b.color;
+    }
+    for s in root.data.series: Layer {
+        w: root.w;
+        h: root.h;
+        commands: s.path;
+        stroke: s.color;
+        stroke-width: s.width;
+        stroke-line-join: round;
+        stroke-line-cap: round;
+    }
+    for d in root.data.dots: Rectangle {
+        x: d.x - d.size / 2;
+        y: d.y - d.size / 2;
+        width: d.size;
+        height: d.size;
+        border-radius: d.size / 2;
+        background: d.color;
+        border-width: 1px;
+        border-color: #ffffff;
+    }
+    for l in root.data.labels: Text {
+        property <length> tw: self.preferred-width;
+        property <length> th: self.preferred-height;
+        x: l.halign == 0 ? l.x : l.halign == 1 ? l.x - tw / 2 : l.x - tw;
+        y: l.valign == 0 ? l.y : l.valign == 1 ? l.y - th / 2 : l.y - th;
+        text: l.text;
+        font-size: 0.72 * Theme.rem;
+        font-weight: 600;
+        color: l.color;
+    }
+    if root.data.empty: Rectangle {
+        width: empty-text.preferred-width + 1.8 * Theme.rem;
+        height: empty-text.preferred-height + 0.9 * Theme.rem;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.height / 2;
+        background: Theme.inner;
+        border-width: 1px;
+        border-color: Theme.line-soft;
+        empty-text := Text {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            text: root.data.note;
+            color: Theme.faint;
+            font-size: 0.85 * Theme.rem;
+        }
+    }
+}

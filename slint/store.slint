@@ -1,0 +1,322 @@
+// Everything the screens show. src/gui.rs fills it and answers the callbacks; screens only lay it out.
+
+export struct Fact {
+    name: string,
+    value: string,
+    tone: string,
+}
+
+export struct BoxData {
+    title: string,
+    sub: string,
+    value: string,
+    // "", ok, ng, avg-ok, avg-ng
+    tone: string,
+    active: bool,
+    current: bool,
+}
+
+export struct Series {
+    path: string,
+    color: color,
+    width: length,
+}
+
+export struct Dot {
+    x: length,
+    y: length,
+    size: length,
+    color: color,
+}
+
+export struct Bar {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    color: color,
+}
+
+export struct ChartLabel {
+    x: length,
+    y: length,
+    text: string,
+    halign: int,
+    valign: int,
+    color: color,
+}
+
+export struct ChartData {
+    grid: string,
+    band: bool,
+    band-x: length,
+    band-y: length,
+    band-w: length,
+    band-h: length,
+    series: [Series],
+    dots: [Dot],
+    bars: [Bar],
+    labels: [ChartLabel],
+    empty: bool,
+    note: string,
+}
+
+export struct ProgRow {
+    bu: string,
+    model: string,
+    station: string,
+    unit: string,
+    set: string,
+    max: string,
+    low: string,
+    count: string,
+}
+
+export struct TreeRow {
+    // 0 BU, 1 Model, 2 Station
+    level: int,
+    label: string,
+    info: string,
+    // 0 none, 1 some, 2 all ticked
+    state: int,
+    open: bool,
+    kids: bool,
+    current: bool,
+    unit: string,
+    set: string,
+    hi: string,
+    low: string,
+    count: string,
+}
+
+export struct HistRow {
+    time: string,
+    program: string,
+    boxes: string,
+    ave: string,
+    unit: string,
+    status: string,
+    ok: bool,
+    xml: string,
+}
+
+export struct LineData {
+    time: string,
+    kind: string,
+    text: string,
+    hex: string,
+    tone: string,
+}
+
+// one line in the Torque Meter tab's list: what the meter sent and what happened to it
+export struct ReadRow {
+    time: string,
+    value: string,
+    tag: string,
+    tone: string,
+}
+
+export global Store {
+    in-out property <string> page: "live";
+    in property <bool> engineer;
+    in property <string> link-text: "Starting";
+    in property <string> link-tone: "wait";
+    in property <string> version;
+
+    // ---- Live
+    // barcode (scan first) and the three searchable pickers
+    in-out property <string> barcode-text;
+    in property <string> barcode;
+    in property <int> barcode-focus;
+    callback barcode-entered(string);
+    in-out property <string> bu-text;
+    in-out property <string> model-text;
+    in-out property <string> station-text;
+    in-out property <int> search-level: -1;
+    in property <[string]> search-items;
+    in property <string> search-note;
+    callback search(int, string);
+    callback search-pick(int, int);
+    callback search-accept(int);
+    callback search-close();
+    in property <[Fact]> fixed;
+    in property <[BoxData]> boxes;
+    in property <string> verdict;
+    in property <string> stage;
+    in property <string> status-text;
+    in property <string> status-tone;
+    in property <string> lcd: "----";
+    in property <int> lcd-unit: -1;
+    in property <bool> lcd-mem;
+    in property <string> lcd-mode: "PP";
+    in property <string> lamp;
+    in property <[Fact]> twin-facts;
+    callback reset-cycle();
+    callback undo-box();
+
+    in property <ChartData> ch-cycle;
+    in property <ChartData> ch-trend;
+    in property <ChartData> ch-hist;
+    in property <ChartData> ch-a-trend;
+    in property <ChartData> ch-a-read;
+    in property <ChartData> ch-a-hist;
+    callback chart-size(string, length, length);
+
+    // ---- Program
+    in property <[ProgRow]> programs;
+    in-out property <int> prog-sel: -1;
+    in property <[TreeRow]> tree;
+    in property <int> tree-all;
+    in property <string> tree-title;
+    in property <int> tree-ticked;
+    in-out property <string> tree-search;
+    callback tree-filter(string);
+    callback tree-check(int);
+    callback tree-open(int);
+    callback tree-click(int);
+    callback tree-check-all();
+    callback tree-expand(bool);
+    callback tree-delete();
+    callback tree-copy();
+    callback tree-export();
+    callback tree-import();
+    in-out property <bool> copy-open;
+    in property <string> copy-title;
+    in-out property <string> copy-bu;
+    in-out property <string> copy-model;
+    in property <string> copy-note;
+    callback copy-do();
+    in-out property <string> f-bu;
+    in-out property <string> f-model;
+    in-out property <string> f-station;
+    in-out property <string> f-set;
+    in-out property <string> f-max;
+    in-out property <string> f-low;
+    in-out property <int> f-unit;
+    in-out property <int> f-count: 4;
+    in property <[string]> units;
+    in property <string> prog-note;
+    in property <string> prog-note-tone;
+    callback prog-select(int);
+    callback prog-new();
+    callback prog-save();
+    callback prog-delete();
+
+    // ---- Analyse
+    in property <[string]> a-filters;
+    in-out property <int> a-filter;
+    callback a-filter-changed(int);
+    in property <[Fact]> a-stats;
+    in property <[HistRow]> history;
+    in property <string> a-note;
+    callback export-csv();
+    callback open-data();
+    callback open-xml();
+
+    // ---- Raw
+    in property <[LineData]> raw;
+    in-out property <bool> raw-paused;
+    in property <string> raw-note;
+    callback raw-clear();
+    callback open-logs();
+
+    // ---- Settings
+    in-out property <string> s-data;
+    in-out property <string> s-xml;
+    in-out property <bool> s-xml-on;
+    in-out property <bool> s-xml-ok;
+    in property <[string]> dirs;
+    in-out property <string> s-pw;
+    in-out property <string> s-pw2;
+    in property <string> s-note;
+    in property <string> s-note-tone;
+    callback s-browse-data();
+    callback s-browse-xml();
+    callback s-save();
+    callback s-reload();
+
+    // ---- sign in, confirm, toast
+    in-out property <bool> login-open;
+    in-out property <string> login-pw;
+    in-out property <string> login-error;
+    in-out property <string> login-target;
+    in property <int> login-fails;
+    callback login();
+    callback logout();
+
+    in-out property <bool> confirm-open;
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    in property <string> confirm-button: "Delete";
+    callback confirm-yes();
+
+    in property <string> toast;
+    in property <string> toast-tone;
+
+    // ---- Torque Meter tab: the Kilews KTM-150 (RS-232 through its USB/FTDI port, listen only)
+    in property <string> lcd-seg: "!!!!";
+    in property <[ReadRow]> m-reads;
+    in property <[string]> ports;
+    in property <int> m-port: -1;
+    in property <bool> m-follow;
+    in property <int> m-unit;
+    in property <int> m-dir;
+    in property <bool> m-demo;
+    in property <string> m-device;
+    in property <bool> m-running;
+    in property <string> m-mode;
+    in property <string> m-mode-tone;
+    in property <string> m-last: "none yet";
+    in property <string> m-key;
+    in property <string> m-guide-title;
+    in property <string> m-guide-steps;
+    in property <string> m-guide-tip;
+    callback m-pick-port(int);
+    callback m-refresh();
+    callback m-connect();
+    callback m-disconnect();
+    callback m-set-follow(bool);
+    callback m-set-unit(int);
+    callback m-set-dir(int);
+    callback m-set-demo(bool);
+    callback m-set-device(string);
+    callback m-show-key(string);
+    // ---- Dummy XML (Settings > Dummy XML): every value typed by hand
+    in-out property <string> x-bu;
+    in-out property <string> x-model;
+    in-out property <string> x-station;
+    in-out property <string> x-sn;
+    in-out property <int> x-unit;
+    in-out property <string> x-set;
+    in-out property <string> x-hi;
+    in-out property <string> x-low;
+    in-out property <int> x-count: 4;
+    in-out property <string> x-v1;
+    in-out property <string> x-v2;
+    in-out property <string> x-v3;
+    in-out property <string> x-v4;
+    in-out property <string> x-v5;
+    in-out property <string> x-ave;
+    in-out property <string> x-status;
+    in-out property <string> x-shift;
+    in-out property <string> x-sdate;
+    in-out property <string> x-date;
+    in-out property <string> x-time;
+    in-out property <string> x-device;
+    in property <string> x-note;
+    in property <string> x-note-tone;
+    callback x-fill();
+    callback x-calc();
+    callback x-generate();
+    // ---- shift (Settings)
+    in-out property <string> s-shift-a;
+    in-out property <string> s-shift-b;
+    in-out property <string> s-shift-c;
+    in-out property <bool> s-shift-manual;
+    in-out property <int> s-shift-pick;
+    in-out property <string> s-shift-date;
+    in property <string> s-shift-now;
+    // ---- Live
+    in property <string> lcd-note;
+    callback confirm-no();
+}

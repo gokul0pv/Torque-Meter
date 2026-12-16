@@ -1,0 +1,59 @@
+// Smart Torque Meter design tokens: light "meter twin" look - bright panels, dark top bar, flex blue
+// accents, strong OK/NG colours that stay readable on small, low-contrast line screens.
+// Every size is a multiple of rem, and rem follows the window.
+
+export global Theme {
+    in-out property <length> win-width: 1366px;
+    in-out property <length> win-height: 768px;
+    out property <length> rem: clamp(0.003 * win-width + 0.004 * win-height + 6.3px, 11px, 18px);
+    out property <length> gap: 0.8 * rem;
+    out property <length> pad: 0.9 * rem;
+    out property <length> r-lg: 0.8 * rem;
+    out property <length> r-md: 0.55 * rem;
+    out property <length> r-sm: 0.4 * rem;
+
+    out property <string> mono: "Consolas";
+
+    out property <color> canvas: #d7dce4;
+    out property <color> surface: #ffffff;
+    out property <color> inner: #f1f4f8;
+    out property <color> line: #b6bfcc;
+    out property <color> line-soft: #e3e7ed;
+    out property <color> ink: #111827;
+    out property <color> subtle: #374151;
+    out property <color> faint: #5b6472;
+    out property <color> bar: #1f2937;
+    out property <color> bar-ink: #e5e7eb;
+    out property <color> accent: #1b7fd4;
+    out property <color> accent-hover: #1567b0;
+    out property <color> blue: #0369a1;
+    out property <color> blue-tint: #dbeafe;
+    out property <color> ok: #16a34a;
+    out property <color> ok-tint: #dcfce7;
+    out property <color> ng: #dc2626;
+    out property <color> ng-tint: #fee2e2;
+    out property <color> wait: #d97706;
+    out property <color> wait-tint: #fef3c7;
+    out property <color> violet: #7c3aed;
+    out property <color> teal: #0f766e;
+    out property <color> orange: #ea580c;
+    out property <color> lcd: #9fb59a;
+    out property <color> lcd-ink: #13230f;
+    out property <color> body-top: #f3f4f6;
+    out property <color> body-bottom: #c7ccd5;
+
+    public pure function tone(t: string) -> color {
+        if t == "ok" { return ok; }
+        if t == "ng" { return ng; }
+        if t == "wait" { return wait; }
+        if t == "info" { return blue; }
+        return subtle;
+    }
+    public pure function tint(t: string) -> color {
+        if t == "ok" { return ok-tint; }
+        if t == "ng" { return ng-tint; }
+        if t == "wait" { return wait-tint; }
+        if t == "info" { return blue-tint; }
+        return inner;
+    }
+}

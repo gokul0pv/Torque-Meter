@@ -1,0 +1,416 @@
+//! Chart geometry in the chart's own pixels. gui.rs turns a Scene into Slint ChartData.
+
+pub const OK: u32 = 0x16a34a;
+pub const NG: u32 = 0xdc2626;
+pub const BLUE: u32 = 0x0369a1;
+pub const SET: u32 = 0x2563eb;
+pub const AVE: u32 = 0xea580c;
+pub const GREY: u32 = 0x94a3b8;
+pub const LABEL: u32 = 0x4b5563;
+pub const VIOLET: u32 = 0x7c3aed;
+
+pub struct Stroke {
+    pub path: String,
+    pub color: u32,
+    pub width: f32,
+}
+
+pub struct Label {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    /// 0 left, 1 centre, 2 right of x
+    pub halign: i32,
+    /// 0 below y, 1 centred on y, 2 above y
+    pub valign: i32,
+    pub color: u32,
+}
+
+#[derive(Default)]
+pub struct Scene {
+    pub grid: String,
+    pub band: Option<[f32; 4]>,
+    pub strokes: Vec<Stroke>,
+    pub dots: Vec<(f32, f32, f32, u32)>,
+    pub bars: Vec<([f32; 4], u32)>,
+    pub labels: Vec<Label>,
+    pub empty: Option<String>,
+}
+
+/// Limits drawn on a chart: the green band and the three lines.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub low: f64,
+    pub max: f64,
+    pub set: f64,
+}
+
+struct Frame {
+    l: f32,
+    t: f32,
+    w: f32,
+    h: f32,
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+}
+
+impl Frame {
+    fn new(w: f32, h: f32, x: (f64, f64), y: (f64, f64)) -> Frame {
+        Frame::with_right(w, h, x, y, 14.0)
+    }
+    /// `r`: room on the right for the limit names
+    fn with_right(w: f32, h: f32, x: (f64, f64), y: (f64, f64), r: f32) -> Frame {
+        let (l, t, b) = (44.0, 12.0, 22.0);
+        Frame { l, t, w: (w - l - r).max(10.0), h: (h - t - b).max(10.0), x0: x.0, x1: x.1, y0: y.0, y1: y.1 }
+    }
+    fn px(&self, x: f64) -> f32 {
+        let span = if self.x1 > self.x0 { self.x1 - self.x0 } else { 1.0 };
+        self.l + ((x - self.x0) / span) as f32 * self.w
+    }
+    fn py(&self, y: f64) -> f32 {
+        let span = if self.y1 > self.y0 { self.y1 - self.y0 } else { 1.0 };
+        self.t + self.h - ((y - self.y0) / span) as f32 * self.h
+    }
+    fn right(&self) -> f32 {
+        self.l + self.w
+    }
+    fn bottom(&self) -> f32 {
+        self.t + self.h
+    }
+}
+
+pub fn nice_step(span: f64, target: f64) -> f64 {
+    if !(span > 0.0) || !span.is_finite() {
+        return 1.0;
+    }
+    let raw = span / target.max(1.0);
+    let mag = 10f64.powf(raw.log10().floor());
+    let n = raw / mag;
+    let k = if n <= 1.0 { 1.0 } else if n <= 2.0 { 2.0 } else if n <= 2.5 { 2.5 } else if n <= 5.0 { 5.0 } else { 10.0 };
+    k * mag
+}
+
+fn decimals(step: f64) -> usize {
+    if step >= 1.0 { 0 } else { (-step.log10().floor()) as usize }
+}
+
+/// A y range holding the values and the limits, padded and snapped to ticks.
+fn y_range(values: &[f64], lim: Option<Limits>) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for v in values.iter().copied().filter(|v| v.is_finite()) {
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    if let Some(l) = lim {
+        lo = lo.min(l.low);
+        hi = hi.max(l.max);
+    }
+    if !lo.is_finite() {
+        return (0.0, 10.0);
+    }
+    let span = (hi - lo).max(hi.abs() * 0.02).max(0.1);
+    (lo - span * 0.18, hi + span * 0.18)
+}
+
+fn line(points: &[(f32, f32)]) -> String {
+    let mut s = String::new();
+    for (i, (x, y)) in points.iter().enumerate() {
+        s.push_str(&format!("{}{:.1} {:.1} ", if i == 0 { "M " } else { "L " }, x, y));
+    }
+    s
+}
+
+fn dashed(x0: f32, x1: f32, y: f32, dash: f32, gap: f32) -> String {
+    let mut s = String::new();
+    let mut x = x0;
+    while x < x1 {
+        let e = (x + dash).min(x1);
+        s.push_str(&format!("M {:.1} {:.1} L {:.1} {:.1} ", x, y, e, y));
+        x = e + gap;
+    }
+    s
+}
+
+fn grid_y(sc: &mut Scene, f: &Frame) {
+    let step = nice_step(f.y1 - f.y0, 5.0);
+    let d = decimals(step);
+    let mut v = (f.y0 / step).ceil() * step;
+    let mut g = String::new();
+    while v <= f.y1 + 1e-9 {
+        let y = f.py(v);
+        g.push_str(&format!("M {:.1} {:.1} L {:.1} {:.1} ", f.l, y, f.right(), y));
+        sc.labels.push(Label { x: f.l - 6.0, y, text: format!("{:.*}", d, v), halign: 2, valign: 1, color: LABEL });
+        v += step;
+    }
+    g.push_str(&format!("M {:.1} {:.1} L {:.1} {:.1} ", f.l, f.bottom(), f.right(), f.bottom()));
+    sc.grid = g;
+}
+
+fn limits(sc: &mut Scene, f: &Frame, lim: Option<Limits>, with_set: bool) {
+    let Some(l) = lim else { return };
+    let (a, b) = (f.py(l.max), f.py(l.low));
+    sc.band = Some([f.l, a, f.w, (b - a).max(1.0)]);
+    for (v, name, color) in [(l.max, "HI", NG), (l.low, "LOW", NG)] {
+        let y = f.py(v);
+        sc.strokes.push(Stroke { path: dashed(f.l, f.right(), y, 6.0, 4.0), color, width: 1.2 });
+        sc.labels.push(Label { x: f.right() + 5.0, y, text: format!("{} {:.2}", name, v), halign: 0, valign: 1, color });
+    }
+    if with_set {
+        let y = f.py(l.set);
+        sc.strokes.push(Stroke { path: dashed(f.l, f.right(), y, 2.0, 3.0), color: SET, width: 1.2 });
+        sc.labels.push(Label { x: f.right() + 5.0, y, text: format!("SET {:.2}", l.set), halign: 0, valign: 1, color: SET });
+    }
+}
+
+/// Labels in the right margin (limit names) pushed apart so close values never print on top of each other.
+fn spread_margin_labels(sc: &mut Scene, x: f32, gap: f32) {
+    let mut idx: Vec<usize> = (0..sc.labels.len()).filter(|&i| (sc.labels[i].x - x).abs() < 0.5).collect();
+    idx.sort_by(|a, b| sc.labels[*a].y.partial_cmp(&sc.labels[*b].y).unwrap_or(std::cmp::Ordering::Equal));
+    for k in 1..idx.len() {
+        let prev = sc.labels[idx[k - 1]].y;
+        if sc.labels[idx[k]].y - prev < gap {
+            sc.labels[idx[k]].y = prev + gap;
+        }
+    }
+}
+
+fn empty(w: f32, h: f32, note: &str) -> Scene {
+    let _ = (w, h);
+    Scene { grid: "M 0 0".into(), empty: Some(note.into()), ..Default::default() }
+}
+
+/// The current cycle: one column per box (count of them), value on top, the average line.
+pub fn cycle(w: f32, h: f32, values: &[f64], count: usize, lim: Option<Limits>, ave: Option<f64>) -> Scene {
+    if lim.is_none() {
+        return empty(w, h, "Select BU, Model and Station");
+    }
+    let count = count.max(1);
+    let (y0, y1) = y_range(values, lim);
+    let f = Frame::with_right(w, h, (0.0, count as f64), (y0, y1), 66.0);
+    let mut sc = Scene::default();
+    grid_y(&mut sc, &f);
+    limits(&mut sc, &f, lim, true);
+    let l = lim.unwrap();
+    let slot = f.w / count as f32;
+    let bw = (slot * 0.56).min(70.0);
+    // narrow chart: plain numbers under the bars and no value labels on top
+    let roomy = slot >= 38.0;
+    for i in 0..count {
+        let cx = f.l + slot * (i as f32 + 0.5);
+        let name = if roomy {
+            ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th"].get(i).map(|s| s.to_string()).unwrap_or_else(|| (i + 1).to_string())
+        } else {
+            (i + 1).to_string()
+        };
+        sc.labels.push(Label { x: cx, y: f.bottom() + 4.0, text: name, halign: 1, valign: 0, color: LABEL });
+        if let Some(v) = values.get(i) {
+            let top = f.py(*v);
+            let base = f.py(y0.max(0.0).min(*v));
+            let ok = crate::cycle::judge(*v, l.low, l.max);
+            sc.bars.push(([cx - bw / 2.0, top, bw, (base - top).max(2.0)], if ok { OK } else { NG }));
+            if roomy {
+                sc.labels.push(Label { x: cx, y: top - 3.0, text: format!("{:.2}", v), halign: 1, valign: 2, color: 0x111827 });
+            }
+        } else {
+            let y = f.bottom();
+            sc.strokes.push(Stroke { path: dashed(cx - bw / 2.0, cx + bw / 2.0, y - 1.0, 4.0, 3.0), color: GREY, width: 2.0 });
+        }
+    }
+    if let Some(a) = ave {
+        let y = f.py(a);
+        sc.strokes.push(Stroke { path: line(&[(f.l, y), (f.right(), y)]), color: AVE, width: 2.0 });
+        sc.labels.push(Label { x: f.right() + 5.0, y, text: format!("AVE {:.2}", a), halign: 0, valign: 1, color: AVE });
+    }
+    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0);
+    sc
+}
+
+/// A run of values (cycle averages or single readings) with OK/NG dots and the limit band.
+pub fn trend(w: f32, h: f32, values: &[f64], oks: &[bool], lim: Option<Limits>, note: &str) -> Scene {
+    if values.is_empty() {
+        return empty(w, h, note);
+    }
+    let n = values.len();
+    let (y0, y1) = y_range(values, lim);
+    let f = Frame::with_right(w, h, (-0.5, n as f64 - 0.5), (y0, y1), if lim.is_some() { 66.0 } else { 14.0 });
+    let mut sc = Scene::default();
+    grid_y(&mut sc, &f);
+    limits(&mut sc, &f, lim, true);
+    let pts: Vec<(f32, f32)> = values.iter().enumerate().map(|(i, v)| (f.px(i as f64), f.py(*v))).collect();
+    sc.strokes.push(Stroke { path: line(&pts), color: BLUE, width: 1.6 });
+    let r = if n > 120 { 3.0 } else if n > 40 { 4.5 } else { 7.0 };
+    for (i, p) in pts.iter().enumerate() {
+        let ok = oks.get(i).copied().unwrap_or(true);
+        sc.dots.push((p.0, p.1, if ok { r } else { r + 3.0 }, if ok { BLUE } else { NG }));
+    }
+    let step = ((n as f64) / 6.0).ceil().max(1.0) as usize;
+    for i in (0..n).step_by(step) {
+        sc.labels.push(Label { x: f.px(i as f64), y: f.bottom() + 4.0, text: (i + 1).to_string(), halign: 1, valign: 0, color: LABEL });
+    }
+    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0);
+    sc
+}
+
+/// Every single reading as a dot, cycle by cycle, with each cycle's average as a line.
+pub fn readings(w: f32, h: f32, cycles: &[(Vec<f64>, f64)], lim: Option<Limits>) -> Scene {
+    if cycles.is_empty() {
+        return empty(w, h, "No cycles yet");
+    }
+    let all: Vec<f64> = cycles.iter().flat_map(|c| c.0.iter().copied()).collect();
+    let n = cycles.len();
+    let (y0, y1) = y_range(&all, lim);
+    let f = Frame::with_right(w, h, (-0.5, n as f64 - 0.5), (y0, y1), if lim.is_some() { 66.0 } else { 14.0 });
+    let mut sc = Scene::default();
+    grid_y(&mut sc, &f);
+    limits(&mut sc, &f, lim, false);
+    let l = lim;
+    let half = (f.w / n as f32 * 0.32).min(14.0);
+    let mut aves = Vec::new();
+    for (i, (vals, ave)) in cycles.iter().enumerate() {
+        let x = f.px(i as f64);
+        for v in vals {
+            let ok = l.map(|l| crate::cycle::judge(*v, l.low, l.max)).unwrap_or(true);
+            sc.dots.push((x, f.py(*v), if n > 100 { 3.0 } else { 5.0 }, if ok { VIOLET } else { NG }));
+        }
+        let y = f.py(*ave);
+        aves.push(format!("M {:.1} {:.1} L {:.1} {:.1} ", x - half, y, x + half, y));
+    }
+    sc.strokes.push(Stroke { path: aves.concat(), color: AVE, width: 2.2 });
+    let step = ((n as f64) / 6.0).ceil().max(1.0) as usize;
+    for i in (0..n).step_by(step) {
+        sc.labels.push(Label { x: f.px(i as f64), y: f.bottom() + 4.0, text: (i + 1).to_string(), halign: 1, valign: 0, color: LABEL });
+    }
+    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0);
+    sc
+}
+
+/// Histogram of values with the limit lines and a normal curve over it.
+pub fn histogram(w: f32, h: f32, values: &[f64], lim: Option<Limits>) -> Scene {
+    if values.len() < 2 {
+        return empty(w, h, "Needs 2 or more readings");
+    }
+    let mut lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let mut hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if let Some(l) = lim {
+        lo = lo.min(l.low);
+        hi = hi.max(l.max);
+    }
+    let pad = ((hi - lo) * 0.12).max(0.05);
+    let (a, b) = (lo - pad, hi + pad);
+    let bins = ((values.len() as f64).sqrt().ceil() as usize + 4).clamp(6, 24);
+    let mut counts = vec![0usize; bins];
+    for v in values {
+        let k = (((v - a) / (b - a)) * bins as f64).floor() as isize;
+        counts[k.clamp(0, bins as isize - 1) as usize] += 1;
+    }
+    let top = *counts.iter().max().unwrap_or(&1) as f64;
+    let f = Frame::new(w, h, (a, b), (0.0, top * 1.15));
+    let mut sc = Scene::default();
+    grid_y(&mut sc, &f);
+    let bw = f.w / bins as f32;
+    for (k, c) in counts.iter().enumerate() {
+        if *c == 0 {
+            continue;
+        }
+        let mid = a + (k as f64 + 0.5) / bins as f64 * (b - a);
+        let ok = lim.map(|l| mid >= l.low && mid <= l.max).unwrap_or(true);
+        let y = f.py(*c as f64);
+        sc.bars.push(([f.l + bw * k as f32 + 1.0, y, (bw - 2.0).max(1.0), f.bottom() - y], if ok { 0x38bdf8 } else { NG }));
+    }
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let sd = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+    if sd > 0.0 {
+        let scale = n * (b - a) / bins as f64 / (sd * (2.0 * std::f64::consts::PI).sqrt());
+        let pts: Vec<(f32, f32)> = (0..=80)
+            .map(|i| {
+                let x = a + (b - a) * i as f64 / 80.0;
+                (f.px(x), f.py(scale * (-((x - mean).powi(2)) / (2.0 * sd * sd)).exp()))
+            })
+            .collect();
+        sc.strokes.push(Stroke { path: line(&pts), color: AVE, width: 2.0 });
+    }
+    if let Some(l) = lim {
+        // LOW to the left of its line, HI to the right: never on top of each other
+        for (v, name, left) in [(l.low, "LOW", true), (l.max, "HI", false)] {
+            let x = f.px(v);
+            sc.strokes.push(Stroke { path: format!("M {:.1} {:.1} L {:.1} {:.1}", x, f.t, x, f.bottom()), color: NG, width: 1.4 });
+            sc.labels.push(Label { x: if left { x - 3.0 } else { x + 3.0 }, y: f.t, text: name.into(), halign: if left { 2 } else { 0 }, valign: 0, color: NG });
+        }
+    }
+    let step = nice_step(b - a, 5.0);
+    let d = decimals(step);
+    let mut v = (a / step).ceil() * step;
+    while v <= b {
+        sc.labels.push(Label { x: f.px(v), y: f.bottom() + 4.0, text: format!("{:.*}", d, v), halign: 1, valign: 0, color: LABEL });
+        v += step;
+    }
+    sc
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Stats {
+    pub n: usize,
+    pub mean: f64,
+    pub sd: f64,
+    pub min: f64,
+    pub max: f64,
+    pub cp: Option<f64>,
+    pub cpk: Option<f64>,
+}
+
+pub fn stats(values: &[f64], lim: Option<Limits>) -> Stats {
+    let n = values.len();
+    if n == 0 {
+        return Stats::default();
+    }
+    let mean = values.iter().sum::<f64>() / n as f64;
+    let sd = if n > 1 { (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n as f64 - 1.0)).sqrt() } else { 0.0 };
+    let (cp, cpk) = match lim {
+        Some(l) if sd > 0.0 => (Some((l.max - l.low) / (6.0 * sd)), Some(((l.max - mean).min(mean - l.low)) / (3.0 * sd))),
+        _ => (None, None),
+    };
+    Stats {
+        n,
+        mean,
+        sd,
+        min: values.iter().copied().fold(f64::INFINITY, f64::min),
+        max: values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        cp,
+        cpk,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps() {
+        assert_eq!(nice_step(10.0, 5.0), 2.0);
+        assert_eq!(nice_step(1.0, 5.0), 0.2);
+        assert_eq!(nice_step(0.0, 5.0), 1.0);
+    }
+
+    #[test]
+    fn scenes_do_not_panic() {
+        let lim = Some(Limits { low: 7.0, max: 9.0, set: 8.0 });
+        for (w, h) in [(0.0, 0.0), (5.0, 5.0), (600.0, 300.0)] {
+            cycle(w, h, &[], 5, lim, None);
+            cycle(w, h, &[8.0, 9.5], 5, lim, None);
+            cycle(w, h, &[8.0; 5], 5, lim, Some(8.0));
+            cycle(w, h, &[], 5, None, None);
+            trend(w, h, &[8.0], &[true], lim, "x");
+            trend(w, h, &[8.0, 8.0, 8.0], &[true, false, true], None, "x");
+            readings(w, h, &[(vec![8.0, 8.1], 8.05)], lim);
+            histogram(w, h, &[8.0, 8.0], lim);
+            histogram(w, h, &[8.0, 8.4, 7.9, 8.2], None);
+        }
+        let s = stats(&[8.0, 8.2, 7.8], lim);
+        assert!((s.mean - 8.0).abs() < 1e-9);
+        assert!(s.cpk.unwrap() > 0.0);
+    }
+}

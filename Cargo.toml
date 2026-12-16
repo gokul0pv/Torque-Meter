@@ -1,0 +1,28 @@
+[package]
+name = "smart-torque-meter"
+version = "1.1.0"
+edition = "2021"
+description = "Smart Torque Meter: KTM torque meter check station (programs, live cycle, XML, charts)"
+license = "MIT"
+
+[[bin]]
+name = "SmartTorqueMeter"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serialport = { version = "4", default-features = false }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "unstable-winit-030", "raw-window-handle-06"] }
+rfd = "0.15"
+
+sha2 = "0.10"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

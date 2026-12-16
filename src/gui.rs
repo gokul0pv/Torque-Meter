@@ -1,0 +1,2443 @@
+//! The window: fills the Slint Store from the meter link, programs and history, and answers callbacks.
+//! Everything runs on the UI thread; the meter thread only sends events through a channel that a
+//! 50 ms timer drains.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Local};
+use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+
+use crate::charts::{self, Limits, Scene};
+use crate::config::{Direction, Settings};
+use crate::cycle::{judge, mean2, round2, Cycle, Outcome};
+use crate::frame;
+use crate::history::{self, Record};
+use crate::meter::{self, Event, Link, LinkConfig, PortInfo, Tone};
+use crate::programs::{self, Program};
+use crate::shift;
+use crate::units::{convert, Unit};
+use crate::xmlout;
+
+slint::include_modules!();
+
+/// A finished cycle whose XML the writer thread has not answered for yet.
+struct XmlWait {
+    id: u64,
+    rec: Record,
+    text: String,
+    ok: bool,
+    sn: String,
+}
+
+const HOLD: Duration = Duration::from_millis(300);
+/// readings kept in the Torque Meter tab's list
+const READS_KEEP: usize = 60;
+const STREAM_QUIET: Duration = Duration::from_millis(700);
+const RAW_KEEP: usize = 400;
+
+fn ss(s: impl AsRef<str>) -> SharedString {
+    SharedString::from(s.as_ref())
+}
+
+fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(v))
+}
+
+fn col(rgb: u32) -> Color {
+    Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+fn fact(name: &str, value: impl AsRef<str>, tone: &str) -> Fact {
+    Fact { name: ss(name), value: ss(value), tone: ss(tone) }
+}
+
+fn ago(t: Instant) -> String {
+    let s = t.elapsed().as_secs();
+    if s < 60 {
+        format!("{} s ago", s)
+    } else if s < 3600 {
+        format!("{} min ago", s / 60)
+    } else {
+        format!("{} h ago", s / 3600)
+    }
+}
+
+pub fn message_box(title: &str, text: &str) {
+    let _ = rfd::MessageDialog::new().set_title(title).set_description(text).set_level(rfd::MessageLevel::Error).show();
+}
+
+fn to_chart(sc: Scene) -> ChartData {
+    let band = sc.band;
+    ChartData {
+        grid: ss(if sc.grid.is_empty() { "M 0 0" } else { &sc.grid }),
+        band: band.is_some(),
+        band_x: band.map(|b| b[0]).unwrap_or(0.0),
+        band_y: band.map(|b| b[1]).unwrap_or(0.0),
+        band_w: band.map(|b| b[2]).unwrap_or(0.0),
+        band_h: band.map(|b| b[3]).unwrap_or(0.0),
+        series: model(
+            sc.strokes
+                .into_iter()
+                .filter(|s| !s.path.trim().is_empty())
+                .map(|s| Series { path: ss(s.path), color: col(s.color), width: s.width })
+                .collect(),
+        ),
+        dots: model(sc.dots.into_iter().map(|(x, y, size, c)| Dot { x, y, size, color: col(c) }).collect()),
+        bars: model(sc.bars.into_iter().map(|(r, c)| Bar { x: r[0], y: r[1], w: r[2], h: r[3], color: col(c) }).collect()),
+        labels: model(
+            sc.labels
+                .into_iter()
+                .map(|l| ChartLabel { x: l.x, y: l.y, text: ss(l.text), halign: l.halign, valign: l.valign, color: col(l.color) })
+                .collect(),
+        ),
+        empty: sc.empty.is_some(),
+        note: ss(sc.empty.unwrap_or_default()),
+    }
+}
+
+fn open_folder(p: &Path) {
+    let _ = std::fs::create_dir_all(p);
+    let _ = std::process::Command::new("explorer").arg(p).spawn();
+}
+
+#[derive(Clone)]
+enum Confirm {
+    DeleteProgram(usize),
+    DeleteTicked,
+}
+
+/// What one row of the Program tree stands for.
+#[derive(Clone)]
+enum Node {
+    Bu(String),
+    Model(String, String),
+    Station(usize),
+}
+
+struct Pending {
+    at: Instant,
+    value: f64,
+    decimals: u8,
+}
+
+pub struct State {
+    ui: slint::Weak<App>,
+    cfg: Settings,
+    programs: Vec<Program>,
+    history: Vec<Record>,
+    unsaved: Vec<Record>,
+    // live selection
+    bu: String,
+    model: String,
+    station: String,
+    sel: Option<usize>,
+    /// the program the running cycle was built from: an edit saved on the Program tab replaces
+    /// `programs[sel]` before `resolve` runs, so the cycle is compared with this copy
+    cycle_prog: Option<Program>,
+    cycle: Cycle,
+    status: (String, String),
+    lamp: String,
+    // meter
+    link: Option<Link>,
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    link_tone: Tone,
+    link_text: String,
+    link_port: String,
+    pending: Option<Pending>,
+    stream_until: Option<Instant>,
+    stream_warned: bool,
+    mem_count: usize,
+    mem_last: Option<Instant>,
+    last_live: Option<(Instant, String)>,
+    frames: u64,
+    lcd: String,
+    // screens
+    sizes: HashMap<String, (f32, f32)>,
+    raw: VecDeque<LineData>,
+    raw_dirty: bool,
+    raw_log: Option<(String, File)>,
+    toast_until: Option<Instant>,
+    ports: Vec<PortInfo>,
+    a_keys: Vec<String>,
+    a_key: String,
+    confirm: Option<Confirm>,
+    last_facts: Instant,
+    // the screwdriver's SN typed on Live (required before readings count)
+    barcode: String,
+    // Torque Meter tab: what the meter sent (newest first), the mode its lines show, link off by hand
+    reads: VecDeque<ReadRow>,
+    mode_seen: String,
+    link_stopped: bool,
+    // XML writer thread (a slow share never freezes the window)
+    xml_tx: mpsc::Sender<xmlout::Msg>,
+    xml_done: mpsc::Receiver<xmlout::Done>,
+    xml_wait: VecDeque<XmlWait>,
+    xml_next_id: u64,
+    /// the status line shows this XML job's cycle (0: something else)
+    status_id: u64,
+    // the open search list on Live: level and the values it shows
+    search_level: i32,
+    search_hits: Vec<String>,
+    // Program tree
+    ticked: HashSet<usize>,
+    collapsed: HashSet<String>,
+    tree_filter: String,
+    tree_nodes: Vec<Node>,
+}
+
+type Shared = Rc<RefCell<State>>;
+
+/// Runs `f` on the state now, or right after the current borrow ends (a callback fired while
+/// Rust was already updating the window).
+fn with(s: &Shared, f: impl FnOnce(&mut State) + 'static) {
+    match s.try_borrow_mut() {
+        Ok(mut st) => f(&mut st),
+        Err(_) => {
+            let s2 = s.clone();
+            Timer::single_shot(Duration::ZERO, move || with(&s2, f));
+        }
+    }
+}
+
+impl State {
+    fn ui(&self) -> Option<App> {
+        self.ui.upgrade()
+    }
+
+    fn program(&self) -> Option<&Program> {
+        self.sel.and_then(|i| self.programs.get(i))
+    }
+
+    fn limits(&self) -> Option<Limits> {
+        self.program().map(|p| Limits { low: p.low, max: p.max, set: p.set })
+    }
+
+    fn toast(&mut self, text: impl AsRef<str>, tone: &str) {
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_toast(ss(text));
+            st.set_toast_tone(ss(tone));
+        }
+        self.toast_until = Some(Instant::now() + Duration::from_millis(if tone == "ng" { 7000 } else { 4200 }));
+    }
+
+    fn set_status(&mut self, text: impl Into<String>, tone: &str) {
+        self.status_id = 0;
+        self.status = (text.into(), tone.into());
+        self.show_live();
+    }
+
+    // ------------------------------------------------------------------ meter link
+
+    fn start_link(&mut self) {
+        self.link = None; // stops and joins the old thread first
+        if self.link_stopped {
+            self.link_tone = Tone::Wait;
+            self.link_text = "Disconnected · press Connect on the Torque Meter tab".into();
+            self.show_link();
+            return;
+        }
+        let centre = self.program().map(|p| convert(p.set, p.unit, self.cfg.meter_unit)).unwrap_or(8.0);
+        let cfg = LinkConfig {
+            port: self.cfg.port.clone(),
+            auto_find: self.cfg.auto_port,
+            serial: self.cfg.port_serial.clone(),
+            demo: self.cfg.demo,
+            demo_centre: centre,
+        };
+        self.link_tone = Tone::Wait;
+        self.link_text = if self.cfg.demo { "Demo meter".into() } else { format!("Opening {}", self.cfg.port) };
+        self.link = Some(Link::start(cfg, self.tx.clone()));
+        self.show_link();
+    }
+
+    fn show_link(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        st.set_link_text(ss(&self.link_text));
+        st.set_link_tone(ss(match self.link_tone {
+            Tone::Ok => "ok",
+            Tone::Wait => "wait",
+            Tone::Bad => "bad",
+            Tone::Demo => "demo",
+        }));
+    }
+
+    fn tick(&mut self) {
+        let mut n = 0;
+        while let Ok(ev) = self.rx.try_recv() {
+            self.on_event(ev);
+            n += 1;
+            if n > 3000 {
+                break;
+            }
+        }
+        let now = Instant::now();
+        // a live peak is counted once no second line followed it within HOLD (C-mode guard)
+        if let Some(p) = &self.pending {
+            if now.duration_since(p.at) >= HOLD {
+                let p = self.pending.take().unwrap();
+                self.commit(p.value, p.decimals);
+            }
+        }
+        if let Some(until) = self.stream_until {
+            if now > until {
+                self.stream_until = None;
+                self.stream_warned = false;
+                self.lcd_mode("PP");
+            }
+        }
+        if let Some(t) = self.mem_last {
+            if now.duration_since(t) > Duration::from_millis(1200) {
+                self.mem_last = None;
+                let n = std::mem::take(&mut self.mem_count);
+                if let Some(ui) = self.ui() {
+                    ui.global::<Store>().set_lcd_mem(false);
+                }
+                self.toast(format!("Meter memory output: {} records received · not counted (only live readings fill the boxes)", n), "info");
+                self.note_read(format!("{} records", n), "Memory", "x");
+            }
+        }
+        if let Some(t) = self.toast_until {
+            if now > t {
+                self.toast_until = None;
+                if let Some(ui) = self.ui() {
+                    ui.global::<Store>().set_toast(ss(""));
+                }
+            }
+        }
+        if self.raw_dirty {
+            self.show_raw();
+        }
+        while let Ok(d) = self.xml_done.try_recv() {
+            self.on_xml_done(d);
+        }
+        if self.last_facts.elapsed() > Duration::from_secs(1) {
+            self.last_facts = now;
+            self.show_twin_facts();
+            self.show_meter_page();
+            if !self.unsaved.is_empty() {
+                self.retry_history();
+            }
+        }
+    }
+
+    fn lcd_mode(&self, mode: &str) {
+        if let Some(ui) = self.ui() {
+            ui.global::<Store>().set_lcd_mode(ss(mode));
+        }
+    }
+
+    fn on_event(&mut self, ev: Event) {
+        match ev {
+            Event::State { tone, text, port, serial } => {
+                self.link_tone = tone;
+                self.link_text = text;
+                self.link_port = port.clone();
+                // remember the meter's USB serial so a new COM number is followed
+                if let (Tone::Ok, Some(sn)) = (tone, serial) {
+                    if self.cfg.port_serial != sn || self.cfg.port != port {
+                        self.cfg.port_serial = sn;
+                        self.cfg.port = port;
+                        let _ = self.cfg.save();
+                        self.show_meter_page();
+                    }
+                }
+                self.show_link();
+                self.show_twin_facts();
+                self.show_meter_page();
+            }
+            Event::Line { wall, at, text, bytes } => self.on_line(wall, at, &text, &bytes),
+        }
+    }
+
+    fn on_line(&mut self, wall: DateTime<Local>, at: Instant, text: &str, bytes: &[u8]) {
+        self.frames += 1;
+        let parsed = frame::parse(text);
+        let (kind, tone) = match parsed {
+            Some(f) if f.record.is_some() => ("memory", "info"),
+            Some(_) if self.stream_until.is_some_and(|u| at <= u) => ("stream", "wait"),
+            Some(_) => ("live", "ok"),
+            None => ("unknown", "ng"),
+        };
+        self.log_raw(wall, kind, tone, text, bytes);
+        let Some(f) = parsed else { return };
+        if let Some(rec) = f.record {
+            self.mem_count += 1;
+            self.mem_last = Some(at);
+            if let Some(ui) = self.ui() {
+                let st = ui.global::<Store>();
+                st.set_lcd_mem(true);
+                st.set_lcd(ss(format!("{:03}  {:.*}", rec, f.decimals as usize, f.value)));
+                st.set_lcd_seg(ss(seg_text(&format!("{:.*}", f.decimals as usize, f.value))));
+            }
+            return;
+        }
+        // the twin shows every live line, as the meter does
+        self.lcd = format!("{:.*}", f.decimals as usize, f.value);
+        if let Some(ui) = self.ui() {
+            ui.global::<Store>().set_lcd(ss(&self.lcd));
+            ui.global::<Store>().set_lcd_seg(ss(seg_text(&self.lcd)));
+        }
+        let streaming = self.stream_until.is_some_and(|u| at <= u);
+        let close = self.pending.as_ref().is_some_and(|p| at.duration_since(p.at) < HOLD);
+        if streaming || close {
+            // C mode: lines a few ms apart. None of them count.
+            self.pending = None;
+            self.stream_until = Some(at + STREAM_QUIET);
+            self.lcd_mode("C");
+            if !self.stream_warned {
+                self.stream_warned = true;
+                self.mode_seen = "C".into();
+                self.note_read("values every few ms".to_string(), "C stream", "ng");
+                self.show_meter_page();
+                self.set_status("The meter is streaming (C mode) · set it to PP · these values are not counted", "wait");
+                self.toast("Meter in C (stream) mode · set it to PP", "wait");
+            }
+            return;
+        }
+        if let Some(p) = self.pending.take() {
+            // the window was busy (share, dialog) past the hold time: that reading still counts
+            self.commit(p.value, p.decimals);
+        }
+        self.pending = Some(Pending { at, value: f.value, decimals: f.decimals });
+    }
+
+    fn log_raw(&mut self, wall: DateTime<Local>, kind: &str, tone: &str, text: &str, bytes: &[u8]) {
+        let shown = frame::show(text);
+        let hex = frame::hex(bytes);
+        // the raw log file (one per day in the data folder)
+        let day = wall.format("%Y-%m-%d").to_string();
+        if self.raw_log.as_ref().map(|(d, _)| d != &day).unwrap_or(true) {
+            let dir = self.cfg.data().join("logs");
+            let _ = std::fs::create_dir_all(&dir);
+            self.raw_log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join(format!("raw_{}.log", day)))
+                .ok()
+                .map(|f| (day, f));
+        }
+        if let Some((_, f)) = &mut self.raw_log {
+            let _ = writeln!(f, "{}  {:<7} {}  | {}", wall.format("%Y-%m-%d %H:%M:%S%.3f"), kind, shown, hex);
+        }
+        let paused = self.ui().map(|u| u.global::<Store>().get_raw_paused()).unwrap_or(false);
+        if paused {
+            return;
+        }
+        self.raw.push_front(LineData {
+            time: ss(wall.format("%H:%M:%S%.3f").to_string()),
+            kind: ss(kind),
+            text: ss(shown),
+            hex: ss(hex),
+            tone: ss(tone),
+        });
+        self.raw.truncate(RAW_KEEP);
+        self.raw_dirty = true;
+    }
+
+    fn show_raw(&mut self) {
+        self.raw_dirty = false;
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        if st.get_page() != "raw" {
+            return;
+        }
+        st.set_raw(model(self.raw.iter().cloned().collect()));
+        st.set_raw_note(ss(format!(
+            "{} · {} · {} lines since start · log: {}",
+            self.link_text,
+            meter::FRAMING,
+            self.frames,
+            self.cfg.data().join("logs").display()
+        )));
+    }
+
+    // ------------------------------------------------------------------ the cycle
+
+    /// A live peak the meter sent (in the meter's unit, signed).
+    fn commit(&mut self, raw: f64, decimals: u8) {
+        let shown = format!("{:.*}", decimals as usize, raw);
+        self.last_live = Some((Instant::now(), format!("{} {}", shown, self.cfg.meter_unit.label())));
+        if self.mode_seen != "PP" {
+            self.mode_seen = "PP".into();
+            self.show_meter_page();
+        }
+        let shown_unit = format!("{} {}", shown, self.cfg.meter_unit.label());
+        let Some(v) = self.cfg.direction.accept(raw) else {
+            self.note_read(shown_unit.clone(), if raw < 0.0 { "CCW" } else { "CW" }, "x");
+            self.toast(format!("Reading {} ignored · {} · {}", shown, if raw < 0.0 { "CCW" } else { "CW" }, self.cfg.direction.label()), "info");
+            self.show_twin_facts();
+            return;
+        };
+        let Some(p) = self.program().cloned() else {
+            self.note_read(shown_unit.clone(), "No program", "x");
+            self.lamp.clear();
+            self.set_status(format!("Reading {} not counted · select BU, Model and Station first", shown), "wait");
+            return;
+        };
+        // the SN is what the box shows: typed (Enter not needed) or scanned
+        if self.cycle.done.is_some() || !self.cycle.running() {
+            let typed = self.ui().map(|u| u.global::<Store>().get_barcode_text().to_string()).unwrap_or_default();
+            let typed: String = typed.trim().chars().filter(|c| !c.is_control()).collect();
+            if typed.is_empty() {
+                self.barcode.clear();
+            } else if typed.chars().count() <= 64 {
+                self.barcode = typed;
+            }
+            if self.cycle.done.is_some() && !self.barcode.is_empty() {
+                self.cycle.reset();
+            }
+        }
+        if self.cycle.running() {
+            // another SN typed mid-cycle (no Enter): this reading is not counted for either SN
+            let typed = self.ui().map(|u| u.global::<Store>().get_barcode_text().to_string()).unwrap_or_default();
+            let typed: String = typed.trim().chars().filter(|c| !c.is_control()).collect();
+            if !typed.is_empty() && typed != self.barcode {
+                self.note_read(shown_unit.clone(), "SN changed", "x");
+                self.lcd_note("NOT COUNTED · SN CHANGED MID-CYCLE");
+                self.toast(format!("SN {} · finish or reset the cycle of {} first · reading {} not counted", typed, self.barcode, shown), "ng");
+                self.show_barcode(true);
+                self.show_twin_facts();
+                return;
+            }
+        }
+        if self.barcode.is_empty() {
+            self.note_read(shown_unit.clone(), "No SN", "x");
+            self.lcd_note("NOT COUNTED · TYPE THE SCREWDRIVER SN");
+            // a finished cycle keeps its verdict and reason on screen; only the toast tells
+            if self.cycle.done.is_none() {
+                self.lamp.clear();
+                self.set_status(format!("Reading {} not counted · type the screwdriver SN first", shown), "wait");
+            }
+            if self.ui().map(|u| u.global::<Store>().get_page() == "live").unwrap_or(false) {
+                self.toast("Type the screwdriver SN first · this reading was not counted", "wait");
+                self.focus_barcode();
+            }
+            self.show_barcode(false);
+            self.show_twin_facts();
+            return;
+        }
+        self.lcd_note("");
+        self.show_barcode(false);
+        let v = round2(convert(v, self.cfg.meter_unit, p.unit));
+        let was_done = self.cycle.done.is_some();
+        let out = self.cycle.push(v, p.low, p.max);
+        self.note_read(shown_unit, "Counted", "c");
+        self.lamp = if judge(v, p.low, p.max) { "ok".into() } else { "ng".into() };
+        if was_done {
+            self.status = (String::new(), String::new());
+        }
+        match out {
+            Some(o) => self.finish(&p, o),
+            None => {
+                let n = self.cycle.values.len();
+                const ORD: [&str; 5] = ["1st", "2nd", "3rd", "4th", "5th"];
+                self.set_status(format!("{} torque = {} {} · {} more to go", ORD[(n - 1).min(4)], xmlout::num(v), p.unit.label(), self.cycle.count.saturating_sub(n)), "info");
+            }
+        }
+        self.show_charts_live();
+        self.show_twin_facts();
+    }
+
+    fn finish(&mut self, p: &Program, mut o: Outcome) {
+        let (sh, sd) = self.cfg.shift.at(o.time);
+        o.shift = sh;
+        o.shift_date = sd;
+        if let Some(done) = self.cycle.done.as_mut() {
+            done.shift = o.shift.clone();
+            done.shift_date = o.shift_date.clone();
+        }
+        self.lamp = if o.ok { "ok".into() } else { "ng".into() };
+        let mut xml_name = String::new();
+        let mut tone = if o.ok { "ok" } else { "ng" };
+        let mut text = if o.ok {
+            format!("All {} readings and the average {} {} inside {} … {} · shift {}", o.values.len(), xmlout::num(o.ave), p.unit.label(), xmlout::num(p.low), xmlout::num(p.max), o.shift)
+        } else {
+            ng_reason(p, &o)
+        };
+        let write = self.cfg.xml_enabled && (o.ok || !self.cfg.xml_ok_only);
+        let mut job = None;
+        if write {
+            // written by the XML thread: a slow or missing share never freezes the window
+            self.xml_next_id += 1;
+            let id = self.xml_next_id;
+            job = Some(xmlout::Job {
+                id,
+                dir: self.cfg.xml(),
+                unsent: self.cfg.data().join("XMLFiles_unsent"),
+                name: xmlout::station_file(p),
+                fields: xmlout::fields(p, &o, &self.cfg.device, &self.barcode),
+            });
+            xml_name = "saving".into();
+        } else if !self.cfg.xml_enabled {
+            text.push_str(" · XML writing is off (Settings)");
+        } else {
+            text.push_str(" · no XML (Settings: only OK cycles)");
+        }
+        let rec = Record {
+            time: o.time,
+            bu: p.bu.clone(),
+            model: p.model.clone(),
+            station: p.station.clone(),
+            unit: p.unit,
+            set: p.set,
+            max: p.max,
+            low: p.low,
+            count: p.count,
+            values: o.values.clone(),
+            ave: o.ave,
+            ok: o.ok,
+            xml: xml_name,
+            barcode: self.barcode.clone(),
+            shift: o.shift.clone(),
+            shift_date: o.shift_date.clone(),
+        };
+        // the part is done: its barcode is cleared and the box is ready for the next scan
+        let done = std::mem::take(&mut self.barcode);
+        if let Some(job) = job {
+            let id = job.id;
+            if self.xml_tx.send(xmlout::Msg::Write(job)).is_ok() {
+                // the history row waits for the XML outcome (its XML column says where it went)
+                self.xml_wait.push_back(XmlWait { id, rec, text: text.clone(), ok: o.ok, sn: done.clone() });
+                self.set_status(format!("{} · saving the XML… · SN {} · type the next screwdriver SN", text, done), tone);
+                self.status_id = id;
+                self.show_barcode(true);
+                return;
+            }
+            let mut rec = rec;
+            rec.xml = "NOT SAVED (XML writer stopped)".into();
+            text = format!("{} but the XML was NOT saved (XML writer stopped)", if o.ok { "OK" } else { "NG" });
+            tone = "ng";
+            self.save_history(rec);
+        } else {
+            self.save_history(rec);
+        }
+        self.set_status(format!("{} · SN {} · type the next screwdriver SN", text, done), tone);
+        self.show_barcode(true);
+        self.show_analyse();
+    }
+
+    fn save_history(&mut self, rec: Record) {
+        if let Err(e) = history::append(&self.cfg.data(), &rec) {
+            self.unsaved.push(rec.clone());
+            self.toast(format!("History file busy ({}) · will retry", e), "wait");
+        }
+        self.history.push(rec);
+    }
+
+    /// The XML thread finished a cycle's file (or kept it on this PC), or re-sent kept entries.
+    fn on_xml_done(&mut self, d: xmlout::Done) {
+        let (id, xml_name, extra, tone) = match d {
+            xmlout::Done::Resent(n) => {
+                self.toast(format!("XML folder back · {} result(s) kept on this PC were added", n), "ok");
+                return;
+            }
+            xmlout::Done::Saved { id, path, resent } => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if resent > 0 {
+                    self.toast(format!("XML folder back · {} result(s) kept on this PC went first", resent), "ok");
+                }
+                (id, name.clone(), format!(" · XML saved: {}", name), None)
+            }
+            xmlout::Done::Kept { id, error, kept } => {
+                self.toast(format!("XML not saved · {}", error), "ng");
+                let where_ = kept.map(|k| format!(" · kept in {} (sent when the folder is back)", k.display())).unwrap_or_default();
+                (id, format!("NOT SAVED ({})", error), format!(" but the XML was NOT saved to {} ({}){}", self.cfg.xml_dir, error, where_), Some("ng"))
+            }
+        };
+        let Some(pos) = self.xml_wait.iter().position(|w| w.id == id) else { return };
+        let Some(w) = self.xml_wait.remove(pos) else { return };
+        let mut rec = w.rec;
+        rec.xml = xml_name;
+        self.save_history(rec);
+        if self.status_id == id {
+            let text = if tone.is_some() { format!("{}{}", if w.ok { "OK" } else { "NG" }, extra) } else { format!("{}{}", w.text, extra) };
+            let tone = tone.unwrap_or(if w.ok { "ok" } else { "ng" });
+            self.set_status(format!("{} · SN {} · type the next screwdriver SN", text, w.sn), tone);
+        }
+        self.show_analyse();
+    }
+
+    /// Settings saved / start-up: what waits on this PC is offered to the XML folder at once.
+    fn xml_retry(&self) {
+        let _ = self.xml_tx.send(xmlout::Msg::Retry { dir: self.cfg.xml(), unsent: self.cfg.data().join("XMLFiles_unsent") });
+    }
+
+    /// Closing: cycles still being written get their history rows (up to 10 s for a slow share).
+    fn finish_xml_at_exit(&mut self) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !self.xml_wait.is_empty() {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.xml_done.recv_timeout(left) {
+                Ok(d) => self.on_xml_done(d),
+                Err(_) => break,
+            }
+        }
+        // the share never answered: the rows are still kept, marked as such
+        for w in std::mem::take(&mut self.xml_wait) {
+            let mut rec = w.rec;
+            rec.xml = "NOT CONFIRMED (closed while saving)".into();
+            self.save_history(rec);
+        }
+    }
+
+    fn show_barcode(&self, clear_box: bool) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        st.set_barcode(ss(&self.barcode));
+        if clear_box {
+            st.set_barcode_text(ss(&self.barcode));
+            self.focus_barcode();
+        }
+    }
+
+    /// Puts the cursor in the SN box, never while a dialog is open or another screen is shown.
+    fn focus_barcode(&self) {
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            if st.get_page() != "live" || st.get_login_open() || st.get_confirm_open() || st.get_copy_open() || st.get_search_level() >= 0 {
+                return;
+            }
+            st.set_barcode_focus(st.get_barcode_focus() + 1);
+        }
+    }
+
+    /// A scanned (or typed + Enter) barcode. A different part while a cycle is half done is refused.
+    fn barcode_entered(&mut self, text: &str) {
+        let code: String = text.trim().chars().filter(|c| !c.is_control()).collect();
+        if code.is_empty() {
+            return;
+        }
+        if code.chars().count() > 64 {
+            self.toast("Screwdriver SN longer than 64 characters · not taken", "ng");
+            self.show_barcode(true);
+            return;
+        }
+        if self.cycle.running() && code != self.barcode {
+            self.toast(format!("SN {} · finish or reset the cycle of {} first", code, self.barcode), "ng");
+            self.show_barcode(true);
+            return;
+        }
+        if self.cycle.done.is_some() {
+            self.cycle.reset();
+            self.lamp.clear();
+        }
+        self.barcode = code;
+        self.lcd_note("");
+        let next = match self.program() {
+            Some(p) => format!("SN {} · run the torque meter · {} readings", self.barcode, p.count),
+            None => format!("SN {} · now select BU, Model and Station", self.barcode),
+        };
+        self.show_barcode(true);
+        self.set_status(next, "info");
+        self.show_charts_live();
+        self.show_twin_facts();
+    }
+
+    fn retry_history(&mut self) {
+        let data = self.cfg.data();
+        let mut left = Vec::new();
+        for r in std::mem::take(&mut self.unsaved) {
+            if history::append(&data, &r).is_err() {
+                left.push(r);
+            }
+        }
+        if left.is_empty() {
+            self.toast("History saved", "ok");
+        }
+        self.unsaved = left;
+    }
+
+    fn reset_cycle(&mut self) {
+        self.cycle.reset();
+        self.lamp.clear();
+        self.set_status("Cycle cleared · the next reading is the 1st torque", "info");
+        self.show_charts_live();
+    }
+
+    fn undo_box(&mut self) {
+        if self.cycle.undo() {
+            self.set_status(format!("Last reading removed · {} more to go", self.cycle.count.saturating_sub(self.cycle.values.len())), "info");
+            self.show_charts_live();
+        } else if self.cycle.done.is_some() {
+            self.set_status("A finished cycle cannot be undone · press Reset cycle to start again", "wait");
+        }
+    }
+
+    // ------------------------------------------------------------------ selection
+
+    fn lists(&self) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let eq = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let bus = programs::distinct(self.programs.iter().map(|p| p.bu.as_str()));
+        let models = programs::distinct(self.programs.iter().filter(|p| eq(&p.bu, &self.bu)).map(|p| p.model.as_str()));
+        let stations = programs::distinct(
+            self.programs.iter().filter(|p| eq(&p.bu, &self.bu) && eq(&p.model, &self.model)).map(|p| p.station.as_str()),
+        );
+        (bus, models, stations)
+    }
+
+    /// Re-resolves the program after a pick or a program change; one-choice lists pick themselves.
+    fn resolve(&mut self, user: bool) {
+        let bus = self.lists().0;
+        if !bus.iter().any(|b| b.eq_ignore_ascii_case(&self.bu)) {
+            self.bu.clear();
+        }
+        if self.bu.is_empty() && bus.len() == 1 {
+            self.bu = bus[0].clone();
+        }
+        let models = self.lists().1;
+        if !models.iter().any(|m| m.eq_ignore_ascii_case(&self.model)) {
+            self.model.clear();
+        }
+        if self.model.is_empty() && models.len() == 1 {
+            self.model = models[0].clone();
+        }
+        let stations = self.lists().2;
+        if !stations.iter().any(|s| s.eq_ignore_ascii_case(&self.station)) {
+            self.station.clear();
+        }
+        if self.station.is_empty() && stations.len() == 1 {
+            self.station = stations[0].clone();
+        }
+        let eq = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let new_sel = self
+            .programs
+            .iter()
+            .position(|p| eq(&p.bu, &self.bu) && eq(&p.model, &self.model) && eq(&p.station, &self.station));
+        let old = self.cycle_prog.clone();
+        self.sel = new_sel;
+        let new = self.program().cloned();
+        let changed = match (&old, &new) {
+            (Some(a), Some(b)) => a != b,
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            let had = self.cycle.running();
+            self.cycle_prog = new.clone();
+            self.cycle = Cycle::new(new.as_ref().map(|p| p.count as usize).unwrap_or(1));
+            self.lamp.clear();
+            if had {
+                self.toast("Program changed · the unfinished cycle was cleared", "wait");
+            }
+            self.status = match &new {
+                Some(p) => (
+                    if self.barcode.is_empty() {
+                        format!("Ready · type the screwdriver SN, then run the torque meter · {} readings make one cycle", p.count)
+                    } else {
+                        format!("SN {} · run the torque meter · {} readings make one cycle", self.barcode, p.count)
+                    },
+                    "info".into(),
+                ),
+                None => ("Select BU, Model and Station".into(), "wait".into()),
+            };
+            if self.cfg.demo && user {
+                self.start_link();
+            }
+        }
+        if user {
+            self.cfg.last_bu = self.bu.clone();
+            self.cfg.last_model = self.model.clone();
+            self.cfg.last_station = self.station.clone();
+            let _ = self.cfg.save();
+        }
+        self.show_selection();
+        self.show_live();
+        self.show_charts_live();
+        if let Some(p) = &new {
+            let key = p.title();
+            if self.a_key != key {
+                self.a_key = key;
+                self.show_analyse();
+            }
+        }
+    }
+
+    fn pick_value(&mut self, level: i32, value: String) {
+        match level {
+            0 => {
+                if !value.eq_ignore_ascii_case(&self.bu) {
+                    self.bu = value;
+                    self.model.clear();
+                    self.station.clear();
+                }
+            }
+            1 => {
+                if !value.eq_ignore_ascii_case(&self.model) {
+                    self.model = value;
+                    self.station.clear();
+                }
+            }
+            _ => self.station = value,
+        }
+        self.resolve(true);
+    }
+
+    fn show_selection(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        st.set_bu_text(ss(&self.bu));
+        st.set_model_text(ss(&self.model));
+        st.set_station_text(ss(&self.station));
+    }
+
+    /// Opens (or narrows) the list under a picker: every word typed must be in the value.
+    fn search(&mut self, level: i32, text: &str) {
+        let (bus, models, stations) = self.lists();
+        let all = match level {
+            0 => bus,
+            1 => models,
+            _ => stations,
+        };
+        // the box still shows the current value when it was just opened: list everything
+        let current = match level {
+            0 => &self.bu,
+            1 => &self.model,
+            _ => &self.station,
+        };
+        let filter = if text.eq_ignore_ascii_case(current) { "" } else { text };
+        self.search_hits = all.into_iter().filter(|v| programs::hit(v, filter)).collect();
+        self.search_level = level;
+        let note = match level {
+            1 if self.bu.is_empty() => "Pick a BU first",
+            2 if self.model.is_empty() => "Pick a Model first",
+            _ if self.programs.is_empty() => "No programs yet · add them in the Program tab",
+            _ => "No match",
+        };
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_search_items(model(self.search_hits.iter().map(ss).collect()));
+            st.set_search_note(ss(note));
+            st.set_search_level(level);
+        }
+    }
+
+    fn search_pick(&mut self, level: i32, i: i32) {
+        let Some(v) = self.search_hits.get(i.max(0) as usize).cloned() else { return };
+        self.search_close();
+        self.pick_value(level, v);
+    }
+
+    fn search_accept(&mut self, level: i32) {
+        if self.search_level == level && !self.search_hits.is_empty() {
+            self.search_pick(level, 0);
+        } else {
+            self.search_close();
+        }
+    }
+
+    fn search_close(&mut self) {
+        self.search_level = -1;
+        self.search_hits.clear();
+        if let Some(ui) = self.ui() {
+            ui.global::<Store>().set_search_level(-1);
+        }
+        self.show_selection();
+    }
+
+    // ------------------------------------------------------------------ Live screen
+
+    fn show_live(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let p = self.program();
+        let dash = "—".to_string();
+        let n = self.cycle.values.len();
+        st.set_fixed(model(vec![
+            fact("TORQUE UNIT", p.map(|p| p.unit.label().to_string()).unwrap_or(dash.clone()), ""),
+            fact("SET TORQUE", p.map(|p| xmlout::num(p.set)).unwrap_or(dash.clone()), ""),
+            fact("HI TORQUE", p.map(|p| xmlout::num(p.max)).unwrap_or(dash.clone()), ""),
+            fact("LOW TORQUE", p.map(|p| xmlout::num(p.low)).unwrap_or(dash.clone()), ""),
+            fact("NO. OF COUNT", p.map(|p| format!("{}/{}", n, p.count)).unwrap_or(dash.clone()), ""),
+        ]));
+        let count = p.map(|p| p.count as usize).unwrap_or(5);
+        let ordinal = ["1st", "2nd", "3rd", "4th", "5th"];
+        let mut boxes = Vec::new();
+        for i in 0..5 {
+            let v = self.cycle.values.get(i);
+            let current = p.is_some() && self.cycle.done.is_none() && i == n && i < count;
+            let (tone, sub) = match (v, p) {
+                (Some(v), Some(p)) if *v > p.max + 1e-9 && !judge(*v, p.low, p.max) => ("ng", "above Hi".to_string()),
+                (Some(v), Some(p)) if !judge(*v, p.low, p.max) => ("ng", "below Low".to_string()),
+                (Some(_), Some(_)) => ("ok", "within limits".to_string()),
+                _ if p.is_none() => ("", String::new()),
+                _ if i >= count => ("", "not used".to_string()),
+                _ if current => ("", "next reading".to_string()),
+                _ => ("", "waiting".to_string()),
+            };
+            boxes.push(BoxData {
+                title: ss(format!("{} torque", ordinal[i])),
+                sub: ss(sub),
+                value: ss(v.map(|v| xmlout::num(*v)).unwrap_or_else(|| "—".into())),
+                tone: ss(tone),
+                active: p.is_some() && i < count,
+                current,
+            });
+        }
+        let done = self.cycle.done.as_ref();
+        let running_ave = if n > 0 { Some(mean2(&self.cycle.values)) } else { None };
+        boxes.push(BoxData {
+            title: ss("Average torque"),
+            sub: ss(match done {
+                Some(o) if o.ok => "OK · every reading inside Low … Hi",
+                Some(o) if p.is_some_and(|p| !judge(o.ave, p.low, p.max)) => "NG · average outside Low … Hi",
+                Some(_) => "NG · a reading outside Low … Hi",
+                None if n > 0 => "so far",
+                None => "after the last reading",
+            }),
+            value: ss(done.map(|o| xmlout::num(o.ave)).or(running_ave.map(xmlout::num)).unwrap_or_else(|| "—".into())),
+            tone: ss(match done {
+                Some(o) if o.ok => "avg-ok",
+                Some(_) => "avg-ng",
+                None => "",
+            }),
+            active: p.is_some(),
+            current: false,
+        });
+        st.set_boxes(model(boxes));
+        st.set_verdict(ss(match done {
+            Some(o) if o.ok => "OK",
+            Some(_) => "NG",
+            None => "",
+        }));
+        st.set_stage(ss(match p {
+            None => "NO PROGRAM".to_string(),
+            Some(p) if n == 0 => format!("READY · 0 / {}", p.count),
+            Some(p) => format!("RUN {} / {}", n, p.count),
+        }));
+        st.set_status_text(ss(&self.status.0));
+        st.set_status_tone(ss(&self.status.1));
+        st.set_lamp(ss(&self.lamp));
+        st.set_lcd_unit(self.cfg.meter_unit.meter_slot());
+    }
+
+    fn show_twin_facts(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let link_tone = match self.link_tone {
+            Tone::Ok => "ok",
+            Tone::Bad => "ng",
+            Tone::Demo => "info",
+            Tone::Wait => "wait",
+        };
+        let today = Local::now().date_naive();
+        let key = self.program().map(|p| p.title());
+        let (mut ok, mut ng) = (0, 0);
+        for r in self.history.iter().filter(|r| r.time.date_naive() == today && Some(r.key()) == key) {
+            if r.ok { ok += 1 } else { ng += 1 }
+        }
+        let p = self.program();
+        let unit_note = match p {
+            Some(p) if p.unit != self.cfg.meter_unit => (format!("{} → {}", self.cfg.meter_unit.label(), p.unit.label()), "wait"),
+            _ => (self.cfg.meter_unit.label().to_string(), ""),
+        };
+        st.set_twin_facts(model(vec![
+            fact("Screwdriver SN", if self.barcode.is_empty() { "type it first".to_string() } else { self.barcode.clone() }, if self.barcode.is_empty() { "wait" } else { "ok" }),
+            fact("Meter link", &self.link_text, link_tone),
+            fact("Shift", { let (a, b) = self.cfg.shift.at(Local::now()); format!("{} · {}{}", a, b, if self.cfg.shift.manual { " (by hand)" } else { "" }) }, if self.cfg.shift.manual { "wait" } else { "" }),
+            fact("Last reading", self.last_live.as_ref().map(|(t, v)| format!("{} · {}", v, ago(*t))).unwrap_or_else(|| "none yet".into()), ""),
+            fact("Meter unit", unit_note.0, unit_note.1),
+            fact("Today (this program)", format!("OK {} · NG {}", ok, ng), if ng > 0 { "ng" } else if ok > 0 { "ok" } else { "" }),
+            fact(
+                if !self.cfg.xml_enabled { "XML" } else if self.cfg.xml_ok_only { "XML (OK only)" } else { "XML (OK + NG)" },
+                if self.cfg.xml_enabled { self.cfg.xml_dir.clone() } else { "off".into() },
+                if self.cfg.xml_enabled { "" } else { "wait" },
+            ),
+        ]));
+    }
+
+    fn size(&self, id: &str) -> (f32, f32) {
+        self.sizes.get(id).copied().unwrap_or((0.0, 0.0))
+    }
+
+    fn program_records(&self, key: &str) -> Vec<&Record> {
+        self.history.iter().filter(|r| r.key() == key).collect()
+    }
+
+    fn show_charts_live(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        if st.get_page() != "live" {
+            return;
+        }
+        let lim = self.limits();
+        let p = self.program();
+        let (w, h) = self.size("cycle");
+        let ave = self.cycle.done.as_ref().map(|o| o.ave);
+        st.set_ch_cycle(to_chart(charts::cycle(w, h, &self.cycle.values, p.map(|p| p.count as usize).unwrap_or(5), lim, ave)));
+        let recs = p.map(|p| self.program_records(&p.title())).unwrap_or_default();
+        let last: Vec<&&Record> = recs.iter().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+        let aves: Vec<f64> = last.iter().map(|r| r.ave).collect();
+        let oks: Vec<bool> = last.iter().map(|r| r.ok).collect();
+        let (w, h) = self.size("trend");
+        let note = if p.is_some() { "No finished cycles yet" } else { "Select a program" };
+        st.set_ch_trend(to_chart(charts::trend(w, h, &aves, &oks, lim, note)));
+        let mut readings: Vec<f64> = recs.iter().flat_map(|r| r.values.iter().copied()).collect();
+        if self.cycle.done.is_none() {
+            readings.extend(self.cycle.values.iter().copied());
+        }
+        let start = readings.len().saturating_sub(100);
+        let (w, h) = self.size("hist");
+        st.set_ch_hist(to_chart(charts::histogram(w, h, &readings[start..], lim)));
+    }
+
+    // ------------------------------------------------------------------ Analyse
+
+    fn show_analyse(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let mut keys: Vec<String> = Vec::new();
+        for k in self.programs.iter().map(|p| p.title()).chain(self.history.iter().map(|r| r.key())) {
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        if !keys.contains(&self.a_key) {
+            self.a_key = self.history.last().map(|r| r.key()).or_else(|| keys.first().cloned()).unwrap_or_default();
+        }
+        self.a_keys = keys;
+        st.set_a_filters(model(self.a_keys.iter().map(ss).collect()));
+        st.set_a_filter(self.a_keys.iter().position(|k| *k == self.a_key).map(|i| i as i32).unwrap_or(-1));
+        if st.get_page() != "analyse" {
+            return;
+        }
+        let recs = self.program_records(&self.a_key);
+        let lim = self
+            .programs
+            .iter()
+            .find(|p| p.title() == self.a_key)
+            .map(|p| Limits { low: p.low, max: p.max, set: p.set })
+            .or_else(|| recs.last().map(|r| Limits { low: r.low, max: r.max, set: r.set }));
+        let unit = self.programs.iter().find(|p| p.title() == self.a_key).map(|p| p.unit).or(recs.last().map(|r| r.unit));
+        let readings: Vec<f64> = recs.iter().flat_map(|r| r.values.iter().copied()).collect();
+        let aves: Vec<f64> = recs.iter().map(|r| r.ave).collect();
+        let ok = recs.iter().filter(|r| r.ok).count();
+        let ng = recs.len() - ok;
+        let s = charts::stats(&readings, lim);
+        let sa = charts::stats(&aves, lim);
+        let opt = |v: Option<f64>| v.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "—".into());
+        let num = |v: f64, n: usize| if n == 0 { "—".to_string() } else { format!("{:.2}", v) };
+        let cpk_tone = match s.cpk {
+            Some(c) if c >= 1.33 => "ok",
+            Some(c) if c >= 1.0 => "wait",
+            Some(_) => "ng",
+            None => "",
+        };
+        st.set_a_stats(model(vec![
+            fact("CYCLES", recs.len().to_string(), ""),
+            fact("OK", ok.to_string(), "ok"),
+            fact("NG", ng.to_string(), if ng > 0 { "ng" } else { "" }),
+            fact("OK %", if recs.is_empty() { "—".into() } else { format!("{:.1}", ok as f64 * 100.0 / recs.len() as f64) }, ""),
+            fact("MEAN AVE", num(sa.mean, sa.n), ""),
+            fact("σ READINGS", if s.n > 1 { format!("{:.3}", s.sd) } else { "—".into() }, ""),
+            fact("CP · READINGS", opt(s.cp), ""),
+            fact("CPK · READINGS", opt(s.cpk), cpk_tone),
+            fact("LOWEST", num(s.min, s.n), ""),
+            fact("HIGHEST", num(s.max, s.n), ""),
+        ]));
+        st.set_a_note(ss(match unit {
+            Some(u) => format!("{} readings · values in {}", readings.len(), u.label()),
+            None => "No program yet".into(),
+        }));
+        let last300: Vec<&&Record> = recs.iter().skip(recs.len().saturating_sub(300)).collect();
+        let (w, h) = self.size("a-trend");
+        st.set_ch_a_trend(to_chart(charts::trend(
+            w,
+            h,
+            &last300.iter().map(|r| r.ave).collect::<Vec<_>>(),
+            &last300.iter().map(|r| r.ok).collect::<Vec<_>>(),
+            lim,
+            "No cycles for this program yet",
+        )));
+        let last60: Vec<(Vec<f64>, f64)> = recs.iter().skip(recs.len().saturating_sub(60)).map(|r| (r.values.clone(), r.ave)).collect();
+        let (w, h) = self.size("a-read");
+        st.set_ch_a_read(to_chart(charts::readings(w, h, &last60, lim)));
+        let start = readings.len().saturating_sub(500);
+        let (w, h) = self.size("a-hist");
+        st.set_ch_a_hist(to_chart(charts::histogram(w, h, &readings[start..], lim)));
+        let rows: Vec<HistRow> = recs
+            .iter()
+            .rev()
+            .take(500)
+            .map(|r| HistRow {
+                time: ss(r.time.format("%Y-%m-%d %H:%M:%S").to_string()),
+                program: ss(r.key()),
+                boxes: ss(r.values.iter().map(|v| format!("{:.2}", v)).collect::<Vec<_>>().join("  ")),
+                ave: ss(format!("{:.2}", r.ave)),
+                unit: ss(r.unit.label()),
+                status: ss(if r.ok { "OK" } else { "NG" }),
+                ok: r.ok,
+                xml: ss(&r.xml),
+            })
+            .collect();
+        st.set_history(model(rows));
+    }
+
+    fn export_csv(&mut self) {
+        let recs: Vec<&Record> = self.program_records(&self.a_key);
+        if recs.is_empty() {
+            self.toast("Nothing to export for this program", "wait");
+            return;
+        }
+        let name = format!("{}_{}.csv", xmlout::safe_name(&self.a_key.replace(" · ", "_")), Local::now().format("%Y%m%d_%H%M"));
+        let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(&name).save_file() else { return };
+        match history::export(&path, &recs) {
+            Ok(()) => self.toast(format!("Exported {} cycles to {}", recs.len(), path.display()), "ok"),
+            Err(e) => self.toast(format!("Export failed: {}", e), "ng"),
+        }
+    }
+
+    // ------------------------------------------------------------------ Program screen
+
+    fn show_programs(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        self.ticked.retain(|i| *i < self.programs.len());
+        let filter = self.tree_filter.clone();
+        let searching = !filter.trim().is_empty();
+        let eq = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        let visible: Vec<usize> = (0..self.programs.len()).filter(|&i| programs::matches(&self.programs[i], &filter)).collect();
+        let state_of = |ids: &[usize], ticked: &HashSet<usize>| -> i32 {
+            let n = ids.iter().filter(|i| ticked.contains(i)).count();
+            if n == 0 { 0 } else if n == ids.len() { 2 } else { 1 }
+        };
+        let current = st.get_prog_sel();
+        let mut rows = Vec::new();
+        let mut nodes = Vec::new();
+        let bus = programs::distinct(visible.iter().map(|&i| self.programs[i].bu.as_str()));
+        for bu in &bus {
+            let in_bu: Vec<usize> = visible.iter().copied().filter(|&i| eq(&self.programs[i].bu, bu)).collect();
+            let models = programs::distinct(in_bu.iter().map(|&i| self.programs[i].model.as_str()));
+            let bu_open = searching || !self.collapsed.contains(&bu.to_lowercase());
+            rows.push(TreeRow {
+                level: 0,
+                label: ss(bu),
+                info: ss(format!("{} model{} · {} station{}", models.len(), if models.len() == 1 { "" } else { "s" }, in_bu.len(), if in_bu.len() == 1 { "" } else { "s" })),
+                state: state_of(&in_bu, &self.ticked),
+                open: bu_open,
+                kids: true,
+                current: false,
+                unit: ss(""), set: ss(""), hi: ss(""), low: ss(""), count: ss(""),
+            });
+            nodes.push(Node::Bu(bu.clone()));
+            if !bu_open {
+                continue;
+            }
+            for m in &models {
+                let in_m: Vec<usize> = in_bu.iter().copied().filter(|&i| eq(&self.programs[i].model, m)).collect();
+                let key = format!("{}\u{1f}{}", bu.to_lowercase(), m.to_lowercase());
+                let m_open = searching || !self.collapsed.contains(&key);
+                rows.push(TreeRow {
+                    level: 1,
+                    label: ss(m),
+                    info: ss(format!("{} station{}", in_m.len(), if in_m.len() == 1 { "" } else { "s" })),
+                    state: state_of(&in_m, &self.ticked),
+                    open: m_open,
+                    kids: true,
+                    current: false,
+                    unit: ss(""), set: ss(""), hi: ss(""), low: ss(""), count: ss(""),
+                });
+                nodes.push(Node::Model(bu.clone(), m.clone()));
+                if !m_open {
+                    continue;
+                }
+                for &i in &in_m {
+                    let p = &self.programs[i];
+                    rows.push(TreeRow {
+                        level: 2,
+                        label: ss(&p.station),
+                        info: ss(""),
+                        state: if self.ticked.contains(&i) { 2 } else { 0 },
+                        open: false,
+                        kids: false,
+                        current: current == i as i32,
+                        unit: ss(p.unit.label()),
+                        set: ss(xmlout::num(p.set)),
+                        hi: ss(xmlout::num(p.max)),
+                        low: ss(xmlout::num(p.low)),
+                        count: ss(p.count.to_string()),
+                    });
+                    nodes.push(Node::Station(i));
+                }
+            }
+        }
+        self.tree_nodes = nodes;
+        st.set_tree(model(rows));
+        st.set_tree_all(state_of(&visible, &self.ticked));
+        st.set_tree_ticked(self.ticked.len() as i32);
+        let shown = if searching { format!(" · {} match", visible.len()) } else { String::new() };
+        st.set_tree_title(ss(format!(
+            "PROGRAMS · {} SAVED{}{}",
+            self.programs.len(),
+            shown,
+            if self.ticked.is_empty() { String::new() } else { format!(" · {} TICKED", self.ticked.len()) }
+        )));
+    }
+
+    /// The programs under a tree row (only those the search shows).
+    fn node_programs(&self, node: &Node) -> Vec<usize> {
+        let eq = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+        (0..self.programs.len())
+            .filter(|&i| programs::matches(&self.programs[i], &self.tree_filter))
+            .filter(|&i| {
+                let p = &self.programs[i];
+                match node {
+                    Node::Bu(b) => eq(&p.bu, b),
+                    Node::Model(b, m) => eq(&p.bu, b) && eq(&p.model, m),
+                    Node::Station(s) => *s == i,
+                }
+            })
+            .collect()
+    }
+
+    fn tree_check(&mut self, row: i32) {
+        let Some(node) = self.tree_nodes.get(row.max(0) as usize).cloned() else { return };
+        let ids = self.node_programs(&node);
+        let all = !ids.is_empty() && ids.iter().all(|i| self.ticked.contains(i));
+        for i in ids {
+            if all { self.ticked.remove(&i); } else { self.ticked.insert(i); }
+        }
+        self.show_programs();
+    }
+
+    fn tree_check_all(&mut self) {
+        let ids: Vec<usize> = (0..self.programs.len()).filter(|&i| programs::matches(&self.programs[i], &self.tree_filter)).collect();
+        let all = !ids.is_empty() && ids.iter().all(|i| self.ticked.contains(i));
+        for i in ids {
+            if all { self.ticked.remove(&i); } else { self.ticked.insert(i); }
+        }
+        self.show_programs();
+    }
+
+    fn tree_open(&mut self, row: i32) {
+        let key = match self.tree_nodes.get(row.max(0) as usize) {
+            Some(Node::Bu(b)) => b.to_lowercase(),
+            Some(Node::Model(b, m)) => format!("{}\u{1f}{}", b.to_lowercase(), m.to_lowercase()),
+            _ => return,
+        };
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
+        }
+        self.show_programs();
+    }
+
+    fn tree_click(&mut self, row: i32) {
+        match self.tree_nodes.get(row.max(0) as usize).cloned() {
+            Some(Node::Station(i)) => {
+                self.prog_select(i as i32);
+                self.show_programs();
+            }
+            Some(_) => self.tree_open(row),
+            None => {}
+        }
+    }
+
+    fn tree_expand(&mut self, open: bool) {
+        self.collapsed.clear();
+        if !open {
+            for p in &self.programs {
+                self.collapsed.insert(p.bu.to_lowercase());
+                self.collapsed.insert(format!("{}\u{1f}{}", p.bu.to_lowercase(), p.model.to_lowercase()));
+            }
+        }
+        self.show_programs();
+    }
+
+    fn ticked_list(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.ticked.iter().copied().filter(|i| *i < self.programs.len()).collect();
+        v.sort();
+        v
+    }
+
+    fn tree_delete_ask(&mut self) {
+        let ids = self.ticked_list();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        self.confirm = Some(Confirm::DeleteTicked);
+        st.set_confirm_title(ss(format!("Delete {} program{}?", ids.len(), if ids.len() == 1 { "" } else { "s" })));
+        let names: Vec<String> = ids.iter().take(6).map(|&i| self.programs[i].title()).collect();
+        let more = if ids.len() > 6 { format!(" … and {} more", ids.len() - 6) } else { String::new() };
+        st.set_confirm_text(ss(format!("{}{}. Saved history and XML files are kept.", names.join(", "), more)));
+        st.set_confirm_button(ss("Delete"));
+        st.set_confirm_open(true);
+    }
+
+    fn tree_copy_ask(&mut self) {
+        let n = self.ticked_list().len();
+        if n == 0 {
+            return;
+        }
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        st.set_copy_title(ss(format!("Copy {} program{} to", n, if n == 1 { "" } else { "s" })));
+        st.set_copy_bu(ss(""));
+        st.set_copy_model(ss(""));
+        st.set_copy_note(ss(""));
+        st.set_copy_open(true);
+    }
+
+    fn copy_do(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let bu = st.get_copy_bu().trim().to_string();
+        let md = st.get_copy_model().trim().to_string();
+        if bu.is_empty() && md.is_empty() {
+            st.set_copy_note(ss("Type a new BU or a new Model (or both)"));
+            return;
+        }
+        let mut list = self.programs.clone();
+        let (mut added, mut skipped, mut bad) = (0, Vec::new(), None);
+        for i in self.ticked_list() {
+            let mut p = self.programs[i].clone();
+            if !bu.is_empty() { p.bu = bu.clone(); }
+            if !md.is_empty() { p.model = md.clone(); }
+            match programs::validate(&p, &list, None) {
+                Ok(()) => {
+                    list.push(p);
+                    added += 1;
+                }
+                Err(e) if e.contains("already exists") => skipped.push(p.title()),
+                Err(e) => {
+                    bad = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = bad {
+            st.set_copy_note(ss(e));
+            return;
+        }
+        if added > 0 {
+            if let Err(e) = programs::save(&self.cfg.data(), &list) {
+                st.set_copy_note(ss(format!("Not saved: {}", e)));
+                return;
+            }
+            self.programs = list;
+        }
+        st.set_copy_open(false);
+        self.ticked.clear();
+        let note = if skipped.is_empty() {
+            format!("Copied {} program{}", added, if added == 1 { "" } else { "s" })
+        } else {
+            format!("Copied {} · {} already existed and were skipped", added, skipped.len())
+        };
+        self.prog_note(&note, if added > 0 { "ok" } else { "wait" });
+        self.show_programs();
+        self.resolve(false);
+        self.show_analyse();
+    }
+
+    fn tree_export(&mut self) {
+        let ids = self.ticked_list();
+        if ids.is_empty() {
+            return;
+        }
+        let list: Vec<Program> = ids.iter().map(|&i| self.programs[i].clone()).collect();
+        let name = format!("programs_{}.json", Local::now().format("%Y%m%d_%H%M"));
+        let Some(path) = rfd::FileDialog::new().add_filter("Programs", &["json"]).set_file_name(&name).save_file() else { return };
+        match programs::save_file(&path, &list) {
+            Ok(()) => self.prog_note(&format!("Exported {} programs to {}", list.len(), path.display()), "ok"),
+            Err(e) => self.prog_note(&format!("Export failed: {}", e), "ng"),
+        }
+    }
+
+    fn tree_import(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("Programs", &["json"]).pick_file() else { return };
+        let incoming = match programs::load_file(&path) {
+            Ok(l) => l,
+            Err(e) => {
+                self.prog_note(&e, "ng");
+                return;
+            }
+        };
+        let mut list = self.programs.clone();
+        let (mut added, mut skipped, mut bad) = (0, 0, 0);
+        for p in incoming {
+            match programs::validate(&p, &list, None) {
+                Ok(()) => {
+                    list.push(p);
+                    added += 1;
+                }
+                Err(e) if e.contains("already exists") => skipped += 1,
+                Err(_) => bad += 1,
+            }
+        }
+        if added > 0 {
+            if let Err(e) = programs::save(&self.cfg.data(), &list) {
+                self.prog_note(&format!("Not saved: {}", e), "ng");
+                return;
+            }
+            self.programs = list;
+        }
+        let mut note = format!("Imported {} program{}", added, if added == 1 { "" } else { "s" });
+        if skipped > 0 { note.push_str(&format!(" · {} already existed", skipped)); }
+        if bad > 0 { note.push_str(&format!(" · {} had wrong values and were left out", bad)); }
+        self.prog_note(&note, if bad > 0 { "wait" } else { "ok" });
+        self.show_programs();
+        self.resolve(false);
+        self.show_analyse();
+    }
+
+    fn prog_note(&self, text: &str, tone: &str) {
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_prog_note(ss(text));
+            st.set_prog_note_tone(ss(tone));
+        }
+    }
+
+    fn prog_select(&self, i: i32) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let Some(p) = self.programs.get(i.max(0) as usize).filter(|_| i >= 0) else { return };
+        st.set_prog_sel(i);
+        st.set_f_bu(ss(&p.bu));
+        st.set_f_model(ss(&p.model));
+        st.set_f_station(ss(&p.station));
+        st.set_f_unit(p.unit.index() as i32);
+        st.set_f_set(ss(fmt_plain(p.set)));
+        st.set_f_max(ss(fmt_plain(p.max)));
+        st.set_f_low(ss(fmt_plain(p.low)));
+        st.set_f_count(p.count as i32 - 1);
+        self.prog_note("", "");
+    }
+
+    fn prog_new(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        st.set_prog_sel(-1);
+        for f in [St::Bu, St::Model, St::Station, St::Set, St::Max, St::Low] {
+            f.set(&st, "");
+        }
+        st.set_f_unit(Unit::LbfIn.index() as i32);
+        st.set_f_count(4);
+        self.prog_note("", "");
+    }
+
+    fn prog_save(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let num = |s: SharedString| s.trim().replace(',', ".").parse::<f64>().unwrap_or(f64::NAN);
+        let p = Program {
+            bu: st.get_f_bu().trim().to_string(),
+            model: st.get_f_model().trim().to_string(),
+            station: st.get_f_station().trim().to_string(),
+            unit: Unit::from_index(st.get_f_unit()),
+            set: num(st.get_f_set()),
+            max: num(st.get_f_max()),
+            low: num(st.get_f_low()),
+            count: (st.get_f_count() + 1).max(0) as u32,
+        };
+        let editing = if st.get_prog_sel() >= 0 { Some(st.get_prog_sel() as usize) } else { None };
+        if let Err(e) = programs::validate(&p, &self.programs, editing) {
+            self.prog_note(&e, "ng");
+            return;
+        }
+        let mut list = self.programs.clone();
+        let index = match editing {
+            Some(i) if i < list.len() => {
+                list[i] = p.clone();
+                i
+            }
+            _ => {
+                list.push(p.clone());
+                list.len() - 1
+            }
+        };
+        if let Err(e) = programs::save(&self.cfg.data(), &list) {
+            self.prog_note(&format!("Not saved: {}", e), "ng");
+            return;
+        }
+        // keep the live pick on the edited program even if its names changed
+        let live_was = self.sel;
+        self.programs = list;
+        if live_was == Some(index) {
+            self.bu = p.bu.clone();
+            self.model = p.model.clone();
+            self.station = p.station.clone();
+        }
+        self.show_programs();
+        st.set_prog_sel(index as i32);
+        self.prog_note(&format!("Saved · {}", p.title()), "ok");
+        self.resolve(false);
+        self.show_analyse();
+    }
+
+    fn prog_delete_ask(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let i = st.get_prog_sel();
+        let Some(p) = self.programs.get(i.max(0) as usize).filter(|_| i >= 0) else { return };
+        self.confirm = Some(Confirm::DeleteProgram(i as usize));
+        st.set_confirm_title(ss("Delete program?"));
+        st.set_confirm_text(ss(format!("{} will be removed. Saved history and XML files are kept.", p.title())));
+        st.set_confirm_button(ss("Delete"));
+        st.set_confirm_open(true);
+    }
+
+    fn confirm_yes(&mut self) {
+        if let Some(ui) = self.ui() {
+            ui.global::<Store>().set_confirm_open(false);
+        }
+        match self.confirm.take() {
+            Some(Confirm::DeleteTicked) => {
+                let ids = self.ticked_list();
+                let list: Vec<Program> = self.programs.iter().enumerate().filter(|(i, _)| !self.ticked.contains(i)).map(|(_, p)| p.clone()).collect();
+                if let Err(e) = programs::save(&self.cfg.data(), &list) {
+                    self.prog_note(&format!("Not deleted: {}", e), "ng");
+                    return;
+                }
+                self.programs = list;
+                self.ticked.clear();
+                self.prog_new();
+                self.prog_note(&format!("Deleted {} program{}", ids.len(), if ids.len() == 1 { "" } else { "s" }), "ok");
+                self.show_programs();
+                self.resolve(false);
+                self.show_analyse();
+            }
+            Some(Confirm::DeleteProgram(i)) if i < self.programs.len() => {
+                let mut list = self.programs.clone();
+                let gone = list.remove(i);
+                self.ticked.clear();
+                if let Err(e) = programs::save(&self.cfg.data(), &list) {
+                    self.prog_note(&format!("Not deleted: {}", e), "ng");
+                    return;
+                }
+                self.programs = list;
+                self.show_programs();
+                self.prog_new();
+                self.prog_note(&format!("Deleted · {}", gone.title()), "ok");
+                self.resolve(false);
+                self.show_analyse();
+            }
+            _ => {}
+        }
+    }
+
+
+    // ------------------------------------------------------------------ torque meter controller
+
+    fn lcd_note(&self, text: &str) {
+        if let Some(ui) = self.ui() {
+            ui.global::<Store>().set_lcd_note(ss(text));
+        }
+    }
+
+    // ------------------------------------------------------------------ Torque Meter tab (KTM-150)
+
+    /// One line in the tab's list of what the meter sent: value, what happened to it, chip tone.
+    fn note_read(&mut self, value: String, tag: &str, tone: &str) {
+        self.reads.push_front(ReadRow { time: ss(Local::now().format("%H:%M:%S").to_string()), value: ss(value), tag: ss(tag), tone: ss(tone) });
+        self.reads.truncate(READS_KEEP);
+        self.show_reads();
+    }
+
+    fn show_reads(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        if st.get_page() != "meter" {
+            return;
+        }
+        st.set_m_reads(model(self.reads.iter().cloned().collect()));
+    }
+
+    /// The link and "match the meter" cards: ports, the settings the app needs, what the meter shows.
+    fn show_meter_page(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        if st.get_page() != "meter" {
+            return;
+        }
+        st.set_m_port(self.ports.iter().position(|p| p.name.eq_ignore_ascii_case(&self.cfg.port)).map(|i| i as i32).unwrap_or(-1));
+        st.set_m_follow(self.cfg.auto_port);
+        st.set_m_unit(self.cfg.meter_unit.index() as i32);
+        st.set_m_dir(Direction::ALL.iter().position(|d| *d == self.cfg.direction).unwrap_or(0) as i32);
+        st.set_m_demo(self.cfg.demo);
+        st.set_m_device(ss(&self.cfg.device));
+        st.set_m_running(self.link.is_some());
+        let (mode, tone) = match self.mode_seen.as_str() {
+            "PP" => ("PP · peaks arrive one by one", "ok"),
+            "C" => ("C · the meter streams: set it to PP", "ng"),
+            _ => ("not seen yet · waiting for a reading", ""),
+        };
+        st.set_m_mode(ss(mode));
+        st.set_m_mode_tone(ss(tone));
+        st.set_m_last(ss(self.last_live.as_ref().map(|(t, v)| format!("{} · {}", v, ago(*t))).unwrap_or_else(|| "none yet".into())));
+    }
+
+    /// The COM ports now (the meter's own first in the list it shows), then the cards.
+    fn refresh_ports(&mut self) {
+        self.ports = meter::list_ports();
+        if !self.cfg.port.is_empty() && !self.ports.iter().any(|p| p.name.eq_ignore_ascii_case(&self.cfg.port)) {
+            self.ports.push(PortInfo { name: self.cfg.port.clone(), text: format!("{} · not plugged in now", self.cfg.port), serial: None });
+        }
+        if let Some(ui) = self.ui() {
+            ui.global::<Store>().set_ports(model(self.ports.iter().map(|p| ss(&p.text)).collect()));
+        }
+        self.show_meter_page();
+    }
+
+    /// A port picked by hand: use it now and learn its USB serial again.
+    fn m_port(&mut self, i: i32) {
+        let Some(p) = self.ports.get(i.max(0) as usize).filter(|_| i >= 0).cloned() else { return };
+        if p.name.eq_ignore_ascii_case(&self.cfg.port) && self.link.is_some() {
+            return;
+        }
+        self.cfg.port = p.name.clone();
+        self.cfg.port_serial.clear();
+        if let Err(e) = self.cfg.save() {
+            self.toast(format!("Not saved · {}", e), "ng");
+        }
+        self.link_stopped = false;
+        self.start_link();
+        self.toast(format!("Meter port {} · link restarted", p.name), "info");
+        self.show_meter_page();
+    }
+
+    fn m_disconnect(&mut self) {
+        self.link_stopped = true;
+        self.start_link();
+        self.show_twin_facts();
+        self.show_meter_page();
+    }
+
+    /// A meter setting changed on the tab: saved at once; `relink` restarts the meter link.
+    fn m_setting(&mut self, change: impl FnOnce(&mut crate::config::Settings), relink: bool) {
+        change(&mut self.cfg);
+        if let Err(e) = self.cfg.save() {
+            self.toast(format!("Not saved · {}", e), "ng");
+        }
+        if relink && !self.link_stopped {
+            self.start_link();
+        }
+        self.show_twin_facts();
+        self.show_live();
+        self.show_meter_page();
+    }
+
+    fn m_device(&mut self, t: &str) {
+        let t = t.trim();
+        if t.is_empty() || t == self.cfg.device {
+            return;
+        }
+        self.cfg.device = t.to_string();
+        if let Err(e) = self.cfg.save() {
+            self.toast(format!("Not saved · {}", e), "ng");
+        }
+    }
+
+    /// A key on the meter picture: how that is done on the meter itself (KTM-15/150 manual).
+    fn m_key(&mut self, k: &str) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        if k.is_empty() || st.get_m_key() == k {
+            st.set_m_key(ss(""));
+            return;
+        }
+        let (title, steps, tip) = key_guide(k);
+        st.set_m_key(ss(k));
+        st.set_m_guide_title(ss(title));
+        st.set_m_guide_steps(ss(steps));
+        st.set_m_guide_tip(ss(tip));
+    }
+
+    // ------------------------------------------------------------------ Dummy XML
+
+    fn x_note(&self, text: &str, tone: &str) {
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_x_note(ss(text));
+            st.set_x_note_tone(ss(tone));
+        }
+    }
+
+    /// Fills the dummy form from the Live program, the SN box and the clock.
+    fn x_fill(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let now = Local::now();
+        if let Some(p) = self.program().cloned() {
+            st.set_x_bu(ss(&p.bu));
+            st.set_x_model(ss(&p.model));
+            st.set_x_station(ss(&p.station));
+            st.set_x_unit(p.unit.index() as i32);
+            st.set_x_set(ss(xmlout::num(p.set)));
+            st.set_x_hi(ss(xmlout::num(p.max)));
+            st.set_x_low(ss(xmlout::num(p.low)));
+            st.set_x_count(p.count as i32 - 1);
+        }
+        let sn = st.get_barcode_text().trim().to_string();
+        let last = self.history.last().cloned();
+        if !sn.is_empty() {
+            st.set_x_sn(ss(sn));
+        } else if let Some(r) = &last {
+            st.set_x_sn(ss(&r.barcode));
+        }
+        // the readings of the cycle on screen, else of the last saved cycle
+        let values: Vec<f64> = match &self.cycle.done {
+            Some(o) => o.values.clone(),
+            None if !self.cycle.values.is_empty() => self.cycle.values.clone(),
+            None => last.map(|r| r.values).unwrap_or_default(),
+        };
+        let boxes = [St2::V1, St2::V2, St2::V3, St2::V4, St2::V5];
+        for (i, b) in boxes.iter().enumerate() {
+            b.set(&st, &values.get(i).map(|v| xmlout::num(*v)).unwrap_or_default());
+        }
+        st.set_x_date(ss(now.format("%Y-%m-%d").to_string()));
+        st.set_x_time(ss(now.format("%H:%M:%S").to_string()));
+        st.set_x_device(ss(&self.cfg.device));
+        self.x_calc();
+        self.x_note("Filled from Live · change any value, then Generate XML", "info");
+    }
+
+    /// Average and status from the typed readings, shift from the typed date and time.
+    fn x_calc(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let num = |s: SharedString| s.trim().replace(',', ".").parse::<f64>().ok();
+        let count = (st.get_x_count() + 1).clamp(1, 5) as usize;
+        let typed = [st.get_x_v1(), st.get_x_v2(), st.get_x_v3(), st.get_x_v4(), st.get_x_v5()];
+        let values: Vec<f64> = typed.iter().take(count).filter_map(|v| num(v.clone())).collect();
+        let (lo, hi) = (num(st.get_x_low()), num(st.get_x_hi()));
+        if values.len() == count {
+            let ave = mean2(&values);
+            st.set_x_ave(ss(xmlout::num(ave)));
+            if let (Some(lo), Some(hi)) = (lo, hi) {
+                let ok = judge(ave, lo, hi) && values.iter().all(|v| judge(*v, lo, hi));
+                st.set_x_status(ss(if ok { "OK" } else { "NG" }));
+            }
+        }
+        let when = parse_when(&st.get_x_date(), &st.get_x_time());
+        if let Some(t) = when {
+            let rule = shift::ShiftRule { manual: false, ..self.cfg.shift.clone() };
+            let (a, b) = rule.at(t);
+            st.set_x_shift(ss(a));
+            st.set_x_sdate(ss(b));
+        }
+        if values.len() != count {
+            self.x_note(&format!("Type {} reading{} to work out the average", count, if count == 1 { "" } else { "s" }), "wait");
+        } else {
+            self.x_note("Average, status and shift worked out · you can still change them", "info");
+        }
+    }
+
+    fn x_generate(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let num = |s: SharedString| s.trim().replace(',', ".").parse::<f64>().ok();
+        let station = st.get_x_station().trim().to_string();
+        if station.is_empty() {
+            self.x_note("Type a station: it is also the file name", "ng");
+            return;
+        }
+        let date = st.get_x_date().trim().to_string();
+        let time = st.get_x_time().trim().to_string();
+        let Some(when) = parse_when(&date, &time) else {
+            self.x_note("Date YYYY-MM-DD and time HH:MM:SS, e.g. 2026-12-11 and 14:05:00", "ng");
+            return;
+        };
+        let count = (st.get_x_count() + 1).clamp(1, 5) as u32;
+        let typed = [st.get_x_v1(), st.get_x_v2(), st.get_x_v3(), st.get_x_v4(), st.get_x_v5()];
+        let mut values = Vec::new();
+        for (i, v) in typed.iter().take(count as usize).enumerate() {
+            match num(v.clone()) {
+                Some(x) => values.push(round2(x)),
+                None => {
+                    self.x_note(&format!("Reading {} is not a number (No. of count is {})", i + 1, count), "ng");
+                    return;
+                }
+            }
+        }
+        let (Some(set), Some(hi), Some(low), Some(ave)) = (num(st.get_x_set()), num(st.get_x_hi()), num(st.get_x_low()), num(st.get_x_ave())) else {
+            self.x_note("Set, Hi, Low and Average must be numbers", "ng");
+            return;
+        };
+        let status = st.get_x_status().trim().to_ascii_uppercase();
+        if status != "OK" && status != "NG" {
+            self.x_note("Status must be OK or NG", "ng");
+            return;
+        }
+        let p = Program {
+            bu: st.get_x_bu().trim().to_string(),
+            model: st.get_x_model().trim().to_string(),
+            station,
+            unit: Unit::from_index(st.get_x_unit()),
+            set,
+            max: hi,
+            low,
+            count,
+        };
+        let o = Outcome {
+            values,
+            ave: round2(ave),
+            ok: status == "OK",
+            time: when,
+            shift: st.get_x_shift().trim().to_string(),
+            shift_date: st.get_x_sdate().trim().to_string(),
+        };
+        let fields = xmlout::fields(&p, &o, st.get_x_device().trim(), st.get_x_sn().trim());
+        let name = xmlout::station_file(&p);
+        let mut dlg = rfd::FileDialog::new().set_title("Save the dummy XML").add_filter("XML", &["xml"]).set_file_name(&name);
+        if self.cfg.xml().is_dir() {
+            dlg = dlg.set_directory(self.cfg.xml());
+        }
+        let Some(path) = dlg.save_file() else {
+            self.x_note("Not saved · no file chosen", "wait");
+            return;
+        };
+        // a dummy never replaces a real station file that still holds results (in the XML folder,
+        // or kept on this PC for it): those results would be lost before the pick-up
+        if let Some(n) = xmlout::real_results(&path, &[self.cfg.xml(), self.cfg.data().join("XMLFiles_unsent")]) {
+            let msg = format!("Not saved · {} is a real station file with {} result(s) not picked up yet · choose another name or folder", path.display(), n);
+            self.x_note(&msg, "ng");
+            self.toast(msg, "ng");
+            return;
+        }
+        match xmlout::save_document(&path, &fields) {
+            Ok(path) => {
+                self.x_note(&format!("XML saved: {}", path.display()), "ok");
+                self.toast(format!("Dummy XML saved · {}", path.display()), "ok");
+            }
+            Err(e) => self.x_note(&format!("Not saved: {}", e), "ng"),
+        }
+    }
+
+    // ------------------------------------------------------------------ Settings
+
+    fn show_settings(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        st.set_s_data(ss(&self.cfg.data_dir));
+        st.set_s_xml(ss(&self.cfg.xml_dir));
+        st.set_s_xml_on(self.cfg.xml_enabled);
+        st.set_s_xml_ok(self.cfg.xml_ok_only);
+        st.set_s_pw(ss(""));
+        st.set_s_pw2(ss(""));
+        st.set_s_shift_a(ss(&self.cfg.shift.starts[0]));
+        st.set_s_shift_b(ss(&self.cfg.shift.starts[1]));
+        st.set_s_shift_c(ss(&self.cfg.shift.starts[2]));
+        st.set_s_shift_manual(self.cfg.shift.manual);
+        st.set_s_shift_pick(shift::NAMES.iter().position(|n| *n == self.cfg.shift.manual_shift).unwrap_or(0) as i32);
+        st.set_s_shift_date(ss(&self.cfg.shift.manual_date));
+        st.set_s_shift_now(ss(self.cfg.shift.describe()));
+    }
+
+    fn s_note(&self, text: &str, tone: &str) {
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_s_note(ss(text));
+            st.set_s_note_tone(ss(tone));
+        }
+    }
+
+    fn s_save(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let data = st.get_s_data().trim().to_string();
+        let xml = st.get_s_xml().trim().to_string();
+        if data.is_empty() || xml.is_empty() {
+            self.s_note("Data folder and XML folder must not be empty", "ng");
+            return;
+        }
+        if let Err(e) = std::fs::create_dir_all(&data) {
+            self.s_note(&format!("Cannot use the data folder {}: {}", data, e), "ng");
+            return;
+        }
+        let pw = st.get_s_pw().to_string();
+        if !pw.is_empty() {
+            if pw.chars().count() < 4 {
+                self.s_note("The new password needs 4 or more characters", "ng");
+                return;
+            }
+            if pw != st.get_s_pw2().as_str() {
+                self.s_note("The two passwords are not the same", "ng");
+                return;
+            }
+        }
+        let starts = [st.get_s_shift_a().trim().to_string(), st.get_s_shift_b().trim().to_string(), st.get_s_shift_c().trim().to_string()];
+        if let Err(e) = shift::check_starts(&starts) {
+            self.s_note(&e, "ng");
+            return;
+        }
+        let manual_date = st.get_s_shift_date().trim().to_string();
+        if st.get_s_shift_manual() && !manual_date.is_empty() && shift::parse_date(&manual_date).is_none() {
+            self.s_note(&format!("Shift date \"{}\" · use YYYY-MM-DD, e.g. 2026-12-11, or leave it empty for today", manual_date), "ng");
+            return;
+        }
+        let mut notes = Vec::new();
+        if let Err(e) = std::fs::create_dir_all(&xml) {
+            notes.push(format!("XML folder not reachable now ({}) · OK cycles will be kept in the data folder until it is", e));
+        }
+        let old = self.cfg.clone();
+        self.cfg.data_dir = data;
+        self.cfg.xml_dir = xml;
+        self.cfg.xml_enabled = st.get_s_xml_on();
+        self.cfg.xml_ok_only = st.get_s_xml_ok();
+        self.cfg.shift = shift::ShiftRule {
+            starts,
+            manual: st.get_s_shift_manual(),
+            manual_shift: shift::NAMES[st.get_s_shift_pick().clamp(0, 2) as usize].to_string(),
+            manual_date,
+        };
+        if !pw.is_empty() {
+            self.cfg.pw_hash = crate::config::hash(&pw);
+            notes.push("Password changed".into());
+        }
+        // a new XML or data folder: what waits on this PC goes there at once
+        if self.cfg.xml() != old.xml() || self.cfg.data() != old.data() {
+            self.xml_retry();
+        }
+        // a new data folder: use its programs, or bring the current ones along
+        if self.cfg.data() != old.data() {
+            match programs::load(&self.cfg.data()) {
+                Ok(list) if !list.is_empty() => {
+                    notes.push(format!("{} programs loaded from the new data folder", list.len()));
+                    self.programs = list;
+                }
+                Ok(_) => {
+                    if let Err(e) = programs::save(&self.cfg.data(), &self.programs) {
+                        notes.push(format!("Programs not copied: {}", e));
+                    } else if !self.programs.is_empty() {
+                        notes.push("Programs copied to the new data folder".into());
+                    }
+                }
+                Err(e) => notes.push(e),
+            }
+            self.history = history::load_all(&self.cfg.data());
+            self.raw_log = None;
+            self.show_programs();
+            self.resolve(false);
+        }
+        if let Err(e) = self.cfg.save() {
+            self.s_note(&e, "ng");
+            return;
+        }
+        st.set_s_pw(ss(""));
+        st.set_s_pw2(ss(""));
+        self.show_settings();
+        self.show_live();
+        self.show_twin_facts();
+        self.show_analyse();
+        let text = if notes.is_empty() { "Settings saved".to_string() } else { format!("Settings saved · {}", notes.join(" · ")) };
+        self.s_note(&text, if text.contains("not") { "wait" } else { "ok" });
+    }
+
+    fn browse(&self, xml: bool) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let current = if xml { st.get_s_xml() } else { st.get_s_data() };
+        let mut dlg = rfd::FileDialog::new().set_title(if xml { "XML folder" } else { "Data folder" });
+        if Path::new(current.as_str()).is_dir() {
+            dlg = dlg.set_directory(current.as_str());
+        }
+        if let Some(dir) = dlg.pick_folder() {
+            let text = ss(dir.to_string_lossy());
+            if xml { st.set_s_xml(text) } else { st.set_s_data(text) }
+        }
+    }
+
+    // ------------------------------------------------------------------ sign in / pages
+
+    fn login(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        if self.cfg.check_password(st.get_login_pw().as_str()) {
+            st.set_engineer(true);
+            st.set_login_open(false);
+            st.set_login_pw(ss(""));
+            st.set_login_error(ss(""));
+            let target = st.get_login_target();
+            st.set_page(if target.is_empty() { ss("program") } else { target });
+            self.page_opened();
+        } else {
+            st.set_login_error(ss("Wrong password · try again"));
+            st.set_login_pw(ss(""));
+            st.set_login_fails(st.get_login_fails() + 1);
+        }
+    }
+
+    fn logout(&mut self) {
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_engineer(false);
+            st.set_page(ss("live"));
+        }
+        self.page_opened();
+    }
+
+    /// Fills the screen that just opened (screens skip updates while hidden).
+    fn page_opened(&mut self) {
+        let page = self.ui().map(|u| u.global::<Store>().get_page().to_string()).unwrap_or_default();
+        match page.as_str() {
+            "live" => {
+                self.show_selection();
+                self.show_live();
+                self.show_twin_facts();
+                self.show_charts_live();
+            }
+            "analyse" => self.show_analyse(),
+            "raw" => self.show_raw(),
+            "meter" => {
+                self.refresh_ports();
+                self.show_reads();
+            }
+            "settings" => {
+                self.show_settings();
+                self.s_note("", "");
+            }
+            "program" => self.show_programs(),
+            "dummy" => {
+                let empty = self.ui().map(|u| u.global::<Store>().get_x_date().is_empty()).unwrap_or(false);
+                if empty {
+                    self.x_fill();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn chart_size(&mut self, id: &str, w: f32, h: f32) {
+        let old = self.sizes.insert(id.to_string(), (w, h));
+        if old == Some((w, h)) && w > 0.0 {
+            return;
+        }
+        if id.starts_with("a-") {
+            self.show_analyse();
+        } else {
+            self.show_charts_live();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum St {
+    Bu,
+    Model,
+    Station,
+    Set,
+    Max,
+    Low,
+}
+
+impl St {
+    fn set(self, st: &Store, v: &str) {
+        let v = ss(v);
+        match self {
+            St::Bu => st.set_f_bu(v),
+            St::Model => st.set_f_model(v),
+            St::Station => st.set_f_station(v),
+            St::Set => st.set_f_set(v),
+            St::Max => st.set_f_max(v),
+            St::Low => st.set_f_low(v),
+        }
+    }
+}
+
+/// Date YYYY-MM-DD plus time HH:MM[:SS] (a dot or semicolon also separates the time).
+fn parse_when(date: &str, time: &str) -> Option<DateTime<Local>> {
+    let t: String = time.trim().chars().map(|c| if c == '.' || c == ';' { ':' } else { c }).collect();
+    let t = if t.matches(':').count() == 1 { format!("{}:00", t) } else { t };
+    chrono::NaiveDateTime::parse_from_str(&format!("{} {}", date.trim(), t), "%Y-%m-%d %H:%M:%S")
+        .ok()
+        .and_then(|n| n.and_local_timezone(Local).earliest())
+}
+
+/// Why a cycle is NG: every reading outside Low..Hi by number, then the average.
+fn ng_reason(p: &Program, o: &Outcome) -> String {
+    const ORD: [&str; 5] = ["1st", "2nd", "3rd", "4th", "5th"];
+    let mut why: Vec<String> = Vec::new();
+    for (i, v) in o.values.iter().enumerate() {
+        if !judge(*v, p.low, p.max) {
+            let side = if *v > p.max { format!("above Hi {}", xmlout::num(p.max)) } else { format!("below Low {}", xmlout::num(p.low)) };
+            why.push(format!("{} torque {} {}", ORD[i.min(4)], xmlout::num(*v), side));
+        }
+    }
+    if !judge(o.ave, p.low, p.max) {
+        let side = if o.ave > p.max { "above Hi" } else { "below Low" };
+        why.push(format!("average {} {}", xmlout::num(o.ave), side));
+    } else if !why.is_empty() {
+        why.push(format!("average {} inside, but every reading must be", xmlout::num(o.ave)));
+    }
+    format!("NG · {} · shift {}", why.join(" · "), o.shift)
+}
+
+#[derive(Clone, Copy)]
+enum St2 {
+    V1,
+    V2,
+    V3,
+    V4,
+    V5,
+}
+
+impl St2 {
+    fn set(self, st: &Store, v: &str) {
+        let v = ss(v);
+        match self {
+            St2::V1 => st.set_x_v1(v),
+            St2::V2 => st.set_x_v2(v),
+            St2::V3 => st.set_x_v3(v),
+            St2::V4 => st.set_x_v4(v),
+            St2::V5 => st.set_x_v5(v),
+        }
+    }
+}
+
+fn fmt_plain(v: f64) -> String {
+    let s = format!("{:.4}", v);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A value for the 4-digit 7-segment face (DSEG7 font): "!" is an unlit digit, "." takes no width.
+fn seg_text(v: &str) -> String {
+    let cells = v.chars().filter(|c| *c != '.').count();
+    format!("{}{}", "!".repeat(4usize.saturating_sub(cells)), v)
+}
+
+/// The KTM-15/150 manual's steps for each key, shown when that key is clicked on the meter picture.
+fn key_guide(k: &str) -> (&'static str, &'static str, &'static str) {
+    match k {
+        "UNIT" => ("Unit on the meter",
+            "1. Hold UNIT about 1 s.\n2. Press UNIT until the unit you want shows: lbf·in, kgf·cm, N·m.",
+            "The meter does not send its unit. Pick the same one under Match the meter, or every reading is read in the wrong unit."),
+        "MODE" => ("Measuring mode",
+            "1. Hold MODE about 1 s.\n2. Press MODE until PP shows (order PP, PD, C, TRACK).",
+            "Only PP counts here: one peak per tightening. C streams values and is never counted. TRACK is for calibration."),
+        "PRG" => ("Limits, auto clear and buzzer",
+            "1. Hold PRG/SET about 1 s (GOOD lights).\n2. DOWN picks a digit, UP raises it: upper limit, then lower limit.\n3. PRG/SET steps on to auto clear (0.0C to 3.0C) and the buzzer (ON, OFF, FF).\n4. PRG/SET saves the last step.",
+            "Auto clear 0.5C to 1.0C sends each peak by itself. The meter's own limits only light its lamps; this app judges by the program's Low and Hi."),
+        "SPEED" => ("Output speed",
+            "1. Turn the meter off.\n2. Hold PRG/SET and switch the power on, then let go.\n3. UP picks 01 (computer). 00 is for a printer.\n4. PRG/SET saves it.",
+            "01 is the factory setting. Line settings stay 19200, 8 data bits, no parity, 2 stop bits."),
+        "UP" | "DOWN" => ("UP and DOWN",
+            "While setting: DOWN picks a digit, UP raises it.\nIn memory (MEM shows): UP and DOWN move through the records.",
+            "Nothing here changes what this app counts."),
+        "MEM" => ("Memory and output",
+            "1. Press MEM/OUTPUT: MEM shows, UP and DOWN browse up to 800 records.\n2. To send records: press MEM/OUTPUT twice, pick the first record, press MEM/OUTPUT, pick the last, press MEM/OUTPUT.\n3. Hold CLEAR about 1 s to stop an output.",
+            "Records sent from memory reach this PC and the Raw tab, but are never counted as readings."),
+        "AVE" => ("Statistics",
+            "Press AVE in PP or PD: the meter keeps MAX, MIN and AVE of up to 30 readings.",
+            "Not used by this app: Live and Analyse work out their own averages."),
+        "CLEAR" => ("CLEAR",
+            "Press: the display goes to zero and the peak is saved and sent to this PC.\nHold about 1 s: stops a memory output.\nHold about 4 s, then press again: erases all memory (settings stay).",
+            "With auto clear set, the meter clears and sends by itself after the load comes off."),
+        "RESET" => ("RESET",
+            "Press once (a pin) when the meter will not start, e.g. after a long time unused.",
+            "Reset erases the memory and the settings: set the unit, PP mode and auto clear again afterwards."),
+        "SOCKET" => ("Joint and range",
+            "KTM-150 measures 1.5 to 150.0 kgf·cm (0.15 to 15.00 N·m, 1.5 to 130.0 lbf·in), ±0.5% of full scale, CW and CCW.\nJoint AJ-150 covers 50.0 to 150.0 kgf·cm.",
+            "Do not go over 120% of the load and do not use impact tools."),
+        "LAMPS" => ("GOOD and NG",
+            "On the meter: GOOD lights inside its limits; NG blinks fast above the upper limit, slowly below the lower; NG stays on beyond the range.",
+            "Here the lamps show this app's verdict on the last reading against the program's Low and Hi."),
+        _ => ("", "", ""),
+    }
+}
+
+pub fn run(force_demo: bool) -> Result<(), String> {
+    let ui = App::new().map_err(|e| e.to_string())?;
+    let mut cfg = Settings::load();
+    if force_demo {
+        cfg.demo = true;
+    }
+    let data: PathBuf = cfg.data();
+    let _ = std::fs::create_dir_all(&data);
+    let (programs, load_error) = match programs::load(&data) {
+        Ok(p) => (p, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    let history = history::load_all(&data);
+    let (tx, rx) = mpsc::channel();
+    let (xml_tx, xml_done) = xmlout::spawn_writer();
+    let state = State {
+        ui: ui.as_weak(),
+        bu: cfg.last_bu.clone(),
+        model: cfg.last_model.clone(),
+        station: cfg.last_station.clone(),
+        cfg,
+        programs,
+        history,
+        unsaved: Vec::new(),
+        sel: None,
+        cycle_prog: None,
+        cycle: Cycle::new(1),
+        status: (String::new(), String::new()),
+        lamp: String::new(),
+        link: None,
+        tx,
+        rx,
+        link_tone: Tone::Wait,
+        link_text: String::new(),
+        link_port: String::new(),
+        pending: None,
+        stream_until: None,
+        stream_warned: false,
+        mem_count: 0,
+        mem_last: None,
+        last_live: None,
+        frames: 0,
+        lcd: "----".into(),
+        sizes: HashMap::new(),
+        raw: VecDeque::new(),
+        raw_dirty: false,
+        raw_log: None,
+        toast_until: None,
+        ports: Vec::new(),
+                a_keys: Vec::new(),
+        a_key: String::new(),
+        confirm: None,
+        last_facts: Instant::now(),
+        barcode: String::new(),
+        reads: VecDeque::new(),
+        mode_seen: String::new(),
+        link_stopped: false,
+        xml_tx,
+        xml_done,
+        xml_wait: VecDeque::new(),
+        xml_next_id: 0,
+        status_id: 0,
+        search_level: -1,
+        search_hits: Vec::new(),
+        ticked: HashSet::new(),
+        collapsed: HashSet::new(),
+        tree_filter: String::new(),
+        tree_nodes: Vec::new(),
+    };
+    let shared: Shared = Rc::new(RefCell::new(state));
+    shared.borrow().xml_retry();
+    let st = ui.global::<Store>();
+    st.set_version(ss(env!("CARGO_PKG_VERSION")));
+    st.set_units(model(Unit::ALL.iter().map(|u| ss(u.label())).collect()));
+    st.set_dirs(model(Direction::ALL.iter().map(|d| ss(d.label())).collect()));
+
+    macro_rules! on {
+        ($setter:ident, |$s:ident $(, $a:ident)*| $body:expr) => {{
+            let sh = shared.clone();
+            st.$setter(move |$($a),*| {
+                $( let $a = $a.clone(); )*
+                with(&sh, move |$s: &mut State| { $body; });
+            });
+        }};
+    }
+    on!(on_barcode_entered, |s, t| s.barcode_entered(t.as_str()));
+    on!(on_search, |s, level, t| s.search(level, t.as_str()));
+    on!(on_search_pick, |s, level, i| s.search_pick(level, i));
+    on!(on_search_accept, |s, level| s.search_accept(level));
+    on!(on_search_close, |s| s.search_close());
+    on!(on_tree_filter, |s, t| {
+        s.tree_filter = t.to_string();
+        s.show_programs();
+    });
+    on!(on_tree_check, |s, i| s.tree_check(i));
+    on!(on_tree_open, |s, i| s.tree_open(i));
+    on!(on_tree_click, |s, i| s.tree_click(i));
+    on!(on_tree_check_all, |s| s.tree_check_all());
+    on!(on_tree_expand, |s, open| s.tree_expand(open));
+    on!(on_tree_delete, |s| s.tree_delete_ask());
+    on!(on_tree_copy, |s| s.tree_copy_ask());
+    on!(on_tree_export, |s| s.tree_export());
+    on!(on_tree_import, |s| s.tree_import());
+    on!(on_copy_do, |s| s.copy_do());
+    on!(on_reset_cycle, |s| s.reset_cycle());
+    on!(on_undo_box, |s| s.undo_box());
+    on!(on_chart_size, |s, id, w, h| s.chart_size(id.as_str(), w, h));
+    on!(on_prog_select, |s, i| s.prog_select(i));
+    on!(on_prog_new, |s| s.prog_new());
+    on!(on_prog_save, |s| s.prog_save());
+    on!(on_prog_delete, |s| s.prog_delete_ask());
+    on!(on_confirm_yes, |s| s.confirm_yes());
+    on!(on_a_filter_changed, |s, i| {
+        if let Some(k) = s.a_keys.get(i.max(0) as usize).cloned() {
+            s.a_key = k;
+            s.show_analyse();
+        }
+    });
+    on!(on_export_csv, |s| s.export_csv());
+    on!(on_open_data, |s| open_folder(&s.cfg.data()));
+    on!(on_open_xml, |s| open_folder(&s.cfg.xml()));
+    on!(on_open_logs, |s| open_folder(&s.cfg.data().join("logs")));
+    on!(on_raw_clear, |s| {
+        s.raw.clear();
+        s.raw_dirty = true;
+    });
+    on!(on_s_browse_data, |s| s.browse(false));
+    on!(on_s_browse_xml, |s| s.browse(true));
+    on!(on_s_save, |s| s.s_save());
+    on!(on_s_reload, |s| {
+        s.show_settings();
+        s.s_note("Changes undone", "info");
+    });
+    on!(on_login, |s| s.login());
+    on!(on_confirm_no, |s| s.confirm = None);
+    on!(on_m_pick_port, |s, i| s.m_port(i));
+    on!(on_m_refresh, |s| s.refresh_ports());
+    on!(on_m_connect, |s| {
+        s.link_stopped = false;
+        s.start_link();
+        s.show_meter_page();
+    });
+    on!(on_m_disconnect, |s| s.m_disconnect());
+    on!(on_m_set_follow, |s, on| s.m_setting(|c| c.auto_port = on, true));
+    on!(on_m_set_unit, |s, i| s.m_setting(|c| c.meter_unit = Unit::from_index(i), false));
+    on!(on_m_set_dir, |s, i| s.m_setting(|c| c.direction = Direction::ALL[i.clamp(0, 2) as usize], false));
+    on!(on_m_set_demo, |s, on| s.m_setting(|c| c.demo = on, true));
+    on!(on_m_set_device, |s, t| s.m_device(t.as_str()));
+    on!(on_m_show_key, |s, k| s.m_key(k.as_str()));
+    on!(on_x_fill, |s| s.x_fill());
+    on!(on_x_calc, |s| s.x_calc());
+    on!(on_x_generate, |s| s.x_generate());
+    on!(on_logout, |s| s.logout());
+
+    // page changes come from Slint (tabs): fill the new screen
+    {
+        let sh = shared.clone();
+        let weak = ui.as_weak();
+        let last_page = Rc::new(RefCell::new(String::from("live")));
+        let timer = Timer::default();
+        timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+            let page = weak.upgrade().map(|u| u.global::<Store>().get_page().to_string()).unwrap_or_default();
+            let changed = *last_page.borrow() != page;
+            if changed {
+                *last_page.borrow_mut() = page;
+            }
+            with(&sh, move |s| {
+                if changed {
+                    s.page_opened();
+                }
+                s.tick();
+            });
+        });
+        // keep the timer alive for the whole run
+        std::mem::forget(timer);
+    }
+
+    {
+        let mut s = shared.borrow_mut();
+        s.show_programs();
+        s.prog_new();
+        s.resolve(false);
+        s.start_link();
+        s.show_analyse();
+        s.page_opened();
+        if let Some(e) = load_error {
+            s.toast(format!("Programs not loaded: {}", e), "ng");
+        }
+    }
+    ui.run().map_err(|e| e.to_string())?;
+    shared.borrow_mut().finish_xml_at_exit();
+    // stop the meter thread before the window goes away
+    shared.borrow_mut().link = None;
+    Ok(())
+}
