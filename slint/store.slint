@@ -6,14 +6,16 @@ export struct Fact {
     tone: string,
 }
 
-export struct BoxData {
+// one reading of the cycle on Live
+export struct CellData {
     title: string,
-    sub: string,
     value: string,
-    // "", ok, ng, avg-ok, avg-ng
+    // why it is red: "above Hi", "below Low"
+    sub: string,
+    // "", ok, ng
     tone: string,
-    active: bool,
-    current: bool,
+    // the next reading goes here
+    next: bool,
 }
 
 export struct Series {
@@ -44,10 +46,12 @@ export struct ChartLabel {
     halign: int,
     valign: int,
     color: color,
+    strong: bool,
 }
 
 export struct ChartData {
     grid: string,
+    fill: string,
     band: bool,
     band-x: length,
     band-y: length,
@@ -154,23 +158,54 @@ export global Store {
     callback search-pick(int, int);
     callback search-accept(int);
     callback search-close();
-    in property <[Fact]> fixed;
-    in property <[BoxData]> boxes;
-    in property <string> verdict;
+    // the cycle: the big word ("3 of 5", OK, NG, Scan, Pick a station) with its colour (run, ok, ng,
+    // wait), the reason or the next step, and the small print of a finished cycle
     in property <string> stage;
+    in property <string> stage-tone;
     in property <string> status-text;
     in property <string> status-tone;
-    in property <string> lcd: "----";
-    in property <int> lcd-unit: -1;
-    in property <bool> lcd-mem;
-    in property <string> lcd-mode: "PP";
-    in property <string> lamp;
-    in property <[Fact]> twin-facts;
+    in property <string> status-detail;
+    in property <[CellData]> cells;
+    in property <string> average;
+    in property <string> today-ok;
+    in property <string> today-ng;
+    // XML files are off or do not get through ("": all is well)
+    in property <string> xml-note;
     callback reset-cycle();
     callback undo-box();
 
-    in property <ChartData> ch-cycle;
+    // the meter: the last value it sent as text and as a number, what mode and unit that was
+    in property <string> lcd: "----";
+    in property <float> lcd-value;
+    in property <int> lcd-decimals: 2;
+    in property <string> lcd-unit-text;
+    in property <int> lcd-unit: -1;
+    in property <bool> lcd-mem;
+    // "001" while a record from the meter's memory shows
+    in property <string> lcd-record;
+    in property <string> lcd-mode: "PP";
+    in property <string> lamp;
+    in property <string> lcd-note;
+    // that value against the program: "Inside limits", "Above Hi", "Below Low" ("": not judged), the
+    // value in the program's unit when that is another one, and its place on the bar (0 to 1)
+    in property <string> live-word;
+    in property <string> live-tone;
+    in property <string> live-other;
+    in property <float> live-at;
+    // a program is chosen: its limits as the bar shows them (Low at 0.25, Hi at 0.75)
+    in property <bool> bar-on;
+    in property <string> bar-low;
+    in property <string> bar-set;
+    in property <string> bar-hi;
+    in property <float> bar-set-at;
+
+    // the station's last cycles, see LiveChart
+    in property <string> trend-title;
+    in property <ChartData> ch-trend-base;
     in property <ChartData> ch-trend;
+    in property <length> trend-step;
+    in property <length> trend-right;
+    in property <int> trend-added;
     // the station has cycles on the trend chart to download
     in property <bool> trend-any;
     callback export-last30();
@@ -343,7 +378,5 @@ export global Store {
     in-out property <int> s-shift-pick;
     in-out property <string> s-shift-date;
     in property <string> s-shift-now;
-    // ---- Live
-    in property <string> lcd-note;
     callback confirm-no();
 }

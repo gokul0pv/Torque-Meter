@@ -253,7 +253,7 @@ export component Input inherits Rectangle {
             width: parent.width;
             height: parent.height;
             text: root.placeholder;
-            color: Theme.faint;
+            color: root.tone == "wait" ? Theme.wait : Theme.faint;
             font-size: Theme.t-body;
             horizontal-alignment: root.right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
             vertical-alignment: center;
@@ -301,8 +301,8 @@ export component Input inherits Rectangle {
                 input-type: root.password ? InputType.password : InputType.text;
                 // the resting text above is drawn in its place
                 color: root.has-focus || root.password ? Theme.ink : transparent;
-                selection-background-color: Theme.accent;
-                selection-foreground-color: #ffffff;
+                selection-background-color: Theme.accent.with-alpha(0.2);
+                selection-foreground-color: Theme.ink;
                 font-size: Theme.t-body;
                 font-weight: 500;
                 horizontal-alignment: root.right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
@@ -620,10 +620,10 @@ export component XCombo inherits Pick {
 
 export component Row inherits Rectangle {
     in property <string> label;
-    in property <length> label-width: 8.4 * Theme.rem;
+    in property <length> label-width: 8.6 * Theme.rem;
     in property <bool> line;
     HorizontalLayout {
-        spacing: 0.6 * Theme.rem;
+        spacing: 0.5 * Theme.rem;
         Label {
             width: root.label-width;
             text: root.label;
@@ -859,7 +859,6 @@ export component SearchPick inherits VerticalLayout {
         Chevron {
             x: parent.width - 0.8 * Theme.rem - self.width;
             y: (parent.height - self.height) / 2;
-            down: !root.open;
         }
         TouchArea {
             x: parent.width - self.width;

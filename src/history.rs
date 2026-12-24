@@ -195,6 +195,12 @@ pub fn last_of<'a>(all: &'a [Record], key: &str, n: usize) -> Vec<&'a Record> {
     out
 }
 
+/// Puts a finished cycle in its place by time: one whose XML file took long comes in after later ones.
+pub fn insert(all: &mut Vec<Record>, r: Record) {
+    let at = all.iter().rposition(|o| o.time <= r.time).map_or(0, |i| i + 1);
+    all.insert(at, r);
+}
+
 /// All records in the data folder, oldest first.
 pub fn load_all(data: &Path) -> Vec<Record> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder(data))
@@ -235,6 +241,20 @@ mod tests {
             set: 8.0, max: 9.0, low: 7.0, count: 3, values: vec![8.0, 8.2, 7.9], ave: 8.03, ok: true, xml: "a.xml".into(), sns: vec!["SN,1".into()], shift: "A".into(), shift_date: "2026-12-11".into(),
             jig: String::new(), drivers: 1,
         }
+    }
+
+    #[test]
+    fn a_late_cycle_goes_to_its_place() {
+        let at = |s: i64, ok: bool| Record { time: rec().time + chrono::Duration::seconds(s), ok, ..rec() };
+        let mut all = vec![at(0, true)];
+        // the NG cycle needs no XML and is kept at once; the OK one before it waited for a slow share
+        insert(&mut all, at(20, false));
+        insert(&mut all, at(10, true));
+        insert(&mut all, at(30, true));
+        assert!(all.windows(2).all(|w| w[0].time < w[1].time));
+        assert_eq!(last_of(&all, &rec().key(), 2).iter().map(|r| r.ok).collect::<Vec<_>>(), [false, true]);
+        insert(&mut all, at(-5, true));
+        assert_eq!(all[0].time, at(-5, true).time);
     }
 
     fn scratch(name: &str) -> PathBuf {

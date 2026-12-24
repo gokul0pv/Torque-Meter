@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
-use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::charts::{self, Limits, Scene};
 use crate::config::{Direction, Settings};
@@ -33,6 +33,7 @@ struct XmlWait {
     id: u64,
     rec: Record,
     text: String,
+    detail: String,
     ok: bool,
     sn: String,
 }
@@ -79,7 +80,8 @@ pub fn message_box(title: &str, text: &str) {
 fn to_chart(sc: Scene) -> ChartData {
     let band = sc.band;
     ChartData {
-        grid: ss(if sc.grid.is_empty() { "M 0 0" } else { &sc.grid }),
+        grid: ss(if sc.grid.is_empty() { charts::NOTHING } else { &sc.grid }),
+        fill: ss(sc.fill),
         band: band.is_some(),
         band_x: band.map(|b| b[0]).unwrap_or(0.0),
         band_y: band.map(|b| b[1]).unwrap_or(0.0),
@@ -97,7 +99,7 @@ fn to_chart(sc: Scene) -> ChartData {
         labels: model(
             sc.labels
                 .into_iter()
-                .map(|l| ChartLabel { x: l.x, y: l.y, text: ss(l.text), halign: l.halign, valign: l.valign, color: col(l.color) })
+                .map(|l| ChartLabel { x: l.x, y: l.y, text: ss(l.text), halign: l.halign, valign: l.valign, color: col(l.color), strong: l.strong })
                 .collect(),
         ),
         empty: sc.empty.is_some(),
@@ -124,6 +126,16 @@ enum Node {
     Station(usize),
 }
 
+/// What the live display shows: the last value the meter sent.
+#[derive(Default)]
+struct Shown {
+    /// "": nothing yet
+    text: String,
+    value: f64,
+    /// a record of the meter's memory, by number
+    record: Option<u32>,
+}
+
 struct Pending {
     at: Instant,
     value: f64,
@@ -145,7 +157,10 @@ pub struct State {
     /// `programs[sel]` before `resolve` runs, so the cycle is compared with this copy
     cycle_prog: Option<Program>,
     cycle: Cycle,
+    /// a finished cycle's result: the reason and its tone, and the small print under it. Before
+    /// that the line is worked out from the cycle and the SN boxes (`headline`)
     status: (String, String),
+    detail: String,
     lamp: String,
     // meter
     link: Option<Link>,
@@ -161,7 +176,9 @@ pub struct State {
     mem_last: Option<Instant>,
     last_live: Option<(Instant, String)>,
     frames: u64,
-    lcd: String,
+    shown: Shown,
+    /// the cycle at the right end of Live's chart: station and time
+    trend_last: Option<(String, DateTime<Local>)>,
     // screens
     /// width and height of each chart, and the rem they were told with
     sizes: HashMap<String, (f32, f32, f32)>,
@@ -186,6 +203,8 @@ pub struct State {
     xml_done: mpsc::Receiver<xmlout::Done>,
     xml_wait: VecDeque<XmlWait>,
     xml_next_id: u64,
+    /// the last cycle's file did not reach the XML folder ("": it did)
+    xml_trouble: String,
     /// the status line shows this XML job's cycle (0: something else)
     status_id: u64,
     // the open search list on Live: level and the values it shows
@@ -244,9 +263,11 @@ impl State {
         self.toast_until = Some(Instant::now() + Duration::from_millis(if tone == "ng" { 7000 } else { 4200 }));
     }
 
-    fn set_status(&mut self, text: impl Into<String>, tone: &str) {
+    /// A finished cycle's result (`detail`: the small print under it).
+    fn set_status(&mut self, text: impl Into<String>, tone: &str, detail: impl Into<String>) {
         self.status_id = 0;
         self.status = (text.into(), tone.into());
+        self.detail = detail.into();
         self.show_live();
     }
 
@@ -278,10 +299,7 @@ impl State {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         st.set_link_text(ss(&self.link_text));
-        st.set_link_short(ss(match self.link_tone {
-            Tone::Ok => format!("KTM-150 on {}", self.link_port),
-            _ => self.link_text.clone(),
-        }));
+        st.set_link_short(ss(link_short(self.link_tone, &self.link_text, &self.link_port)));
         st.set_link_tone(ss(match self.link_tone {
             Tone::Ok => "ok",
             Tone::Wait => "wait",
@@ -312,6 +330,7 @@ impl State {
                 self.stream_until = None;
                 self.stream_warned = false;
                 self.lcd_mode("PP");
+                self.lcd_note("");
             }
         }
         if let Some(t) = self.mem_last {
@@ -339,9 +358,18 @@ impl State {
         while let Ok(d) = self.xml_done.try_recv() {
             self.on_xml_done(d);
         }
+        // an SN typed without Enter changes what the operator has to do next
+        if let Some(ui) = self.ui() {
+            let (st, (stage, _, text, _)) = (ui.global::<Store>(), self.headline());
+            if st.get_stage() != stage || st.get_status_text() != text {
+                self.show_live();
+            }
+        }
         if self.last_facts.elapsed() > Duration::from_secs(1) {
             self.last_facts = now;
-            self.show_twin_facts();
+            // the shift and the day change by the clock
+            self.show_note();
+            self.show_today();
             self.show_meter_page();
             if !self.unsaved.is_empty() {
                 self.retry_history();
@@ -371,7 +399,6 @@ impl State {
                     }
                 }
                 self.show_link();
-                self.show_twin_facts();
                 self.show_meter_page();
             }
             Event::Line { wall, at, text, bytes } => self.on_line(wall, at, &text, &bytes),
@@ -389,23 +416,17 @@ impl State {
         };
         self.log_raw(wall, kind, tone, text, bytes);
         let Some(f) = parsed else { return };
-        if let Some(rec) = f.record {
+        if f.record.is_some() {
             self.mem_count += 1;
             self.mem_last = Some(at);
             if let Some(ui) = self.ui() {
-                let st = ui.global::<Store>();
-                st.set_lcd_mem(true);
-                st.set_lcd(ss(format!("{:03}  {:.*}", rec, f.decimals as usize, f.value)));
-                st.set_lcd_seg(ss(seg_text(&format!("{:.*}", f.decimals as usize, f.value))));
+                ui.global::<Store>().set_lcd_mem(true);
             }
+            self.show_value(&f);
             return;
         }
-        // the twin shows every live line, as the meter does
-        self.lcd = format!("{:.*}", f.decimals as usize, f.value);
-        if let Some(ui) = self.ui() {
-            ui.global::<Store>().set_lcd(ss(&self.lcd));
-            ui.global::<Store>().set_lcd_seg(ss(seg_text(&self.lcd)));
-        }
+        // the display shows every live line, as the meter does
+        self.show_value(&f);
         let streaming = self.stream_until.is_some_and(|u| at <= u);
         let close = self.pending.as_ref().is_some_and(|p| at.duration_since(p.at) < HOLD);
         if streaming || close {
@@ -418,7 +439,7 @@ impl State {
                 self.mode_seen = "C".into();
                 self.note_read("values every few ms".to_string(), "C stream", "ng");
                 self.show_meter_page();
-                self.set_status("The meter is streaming (C mode) · set it to PP · these values are not counted", "wait");
+                self.lcd_note("Not counted · set the meter from C to PP");
                 self.toast("Meter in C (stream) mode · set it to PP", "wait");
             }
             return;
@@ -494,13 +515,13 @@ impl State {
         let Some(v) = self.cfg.direction.accept(raw) else {
             self.note_read(shown_unit.clone(), if raw < 0.0 { "CCW" } else { "CW" }, "x");
             self.toast(format!("Reading {} ignored · {} · {}", shown, if raw < 0.0 { "CCW" } else { "CW" }, self.cfg.direction.label()), "info");
-            self.show_twin_facts();
             return;
         };
         let Some(p) = self.program().cloned() else {
             self.note_read(shown_unit.clone(), "No program", "x");
             self.lamp.clear();
-            self.set_status(format!("Reading {} not counted · select BU, Model and Station first", shown), "wait");
+            self.lcd_note("Not counted · pick a station first");
+            self.show_live();
             return;
         };
         // the SNs are what the boxes show: typed (Enter not needed) or scanned
@@ -510,11 +531,10 @@ impl State {
             if let Some(i) = sn::changed(&boxes, &self.sns) {
                 let one = self.sns.len() == 1;
                 self.note_read(shown_unit.clone(), "SN changed", "x");
-                self.lcd_note(&if one { "NOT COUNTED · SN CHANGED MID-CYCLE".to_string() } else { format!("NOT COUNTED · SN {} CHANGED MID-CYCLE", i + 1) });
+                self.lcd_note(&if one { "Not counted · SN changed mid-cycle".to_string() } else { format!("Not counted · SN {} changed mid-cycle", i + 1) });
                 self.toast(format!("{} · reading {} not counted", self.sn_changed_text(i, &sn::clean(&boxes[i])), shown), "ng");
                 self.set_sn_text(i, &self.sns[i]);
                 self.focus_sn(i);
-                self.show_twin_facts();
                 return;
             }
         } else {
@@ -526,7 +546,7 @@ impl State {
                     }
                 }
                 Err(problem) => {
-                    self.sn_missing(problem, &boxes, &shown, shown_unit);
+                    self.sn_missing(problem, &boxes, shown_unit);
                     return;
                 }
             }
@@ -534,38 +554,29 @@ impl State {
         self.lcd_note("");
         self.show_sns();
         let v = in_unit(v, self.cfg.meter_unit, p.unit);
-        let was_done = self.cycle.done.is_some();
         let out = self.cycle.push(v, p.low, p.max);
         self.note_read(shown_unit, "Counted", "c");
         self.lamp = if judge(v, p.low, p.max) { "ok".into() } else { "ng".into() };
-        if was_done {
-            self.status = (String::new(), String::new());
-        }
         match out {
             Some(o) => self.finish(&p, o),
-            None => {
-                let n = self.cycle.values.len();
-                const ORD: [&str; 5] = ["1st", "2nd", "3rd", "4th", "5th"];
-                self.set_status(format!("{} torque = {} {} · {} more to go", ORD[(n - 1).min(4)], xmlout::num(v), p.unit.label(), self.cycle.count.saturating_sub(n)), "info");
-            }
+            None => self.show_live(),
         }
         self.show_charts_live();
-        self.show_twin_facts();
     }
 
     /// A reading came while the SN boxes are not in order: it is not counted, and the box that
     /// needs a scan is told and gets the cursor, unless an SN is being typed in another box.
-    fn sn_missing(&mut self, problem: Problem, boxes: &[String], shown: &str, shown_unit: String) {
+    fn sn_missing(&mut self, problem: Problem, boxes: &[String], shown_unit: String) {
         let one = self.sn_need() == 1;
         let (slot, tag, lcd, want) = match problem {
-            Problem::Missing(i) => (i, "No SN", format!("TYPE {}", self.sn_name(i).to_uppercase()), format!("type {} first", self.sn_name(i))),
+            Problem::Missing(i) => (i, "No SN", format!("scan {}", self.sn_name(i)), format!("scan {} first", self.sn_name(i))),
             Problem::TooLong(i) => (
                 i,
                 "SN too long",
-                if one { "SN TOO LONG".to_string() } else { format!("SN {} IS TOO LONG", i + 1) },
-                format!("{} is longer than {} characters · type it again", self.sn_name(i), sn::MAX_LEN),
+                if one { "SN too long".to_string() } else { format!("SN {} is too long", i + 1) },
+                format!("{} is longer than {} characters · scan it again", self.sn_name(i), sn::MAX_LEN),
             ),
-            Problem::Duplicate(a, b) => (b, "SN twice", format!("SN {} AND {} ARE THE SAME", a + 1, b + 1), format!("SN {} is in box {} and box {} · scan the other screwdriver", sn::clean(&boxes[b]), a + 1, b + 1)),
+            Problem::Duplicate(a, b) => (b, "SN twice", format!("SN {} and {} are the same", a + 1, b + 1), format!("SN {} is in box {} and box {} · scan the other screwdriver", sn::clean(&boxes[b]), a + 1, b + 1)),
         };
         // an SN stays taken only while its box still shows it
         for (taken, shows) in self.sns.iter_mut().zip(boxes) {
@@ -574,11 +585,10 @@ impl State {
             }
         }
         self.note_read(shown_unit, tag, "x");
-        self.lcd_note(&format!("NOT COUNTED · {}", lcd));
+        self.lcd_note(&format!("Not counted · {}", lcd));
         // a finished cycle keeps its verdict and reason on screen; only the toast tells
         if self.cycle.done.is_none() {
             self.lamp.clear();
-            self.set_status(format!("Reading {} not counted · {}", shown, want), "wait");
         }
         if self.ui().map(|u| u.global::<Store>().get_page() == "live").unwrap_or(false) {
             let mut want = want.chars();
@@ -595,7 +605,7 @@ impl State {
             self.toast(format!("{} · this reading was not counted", want), "wait");
         }
         self.show_sns();
-        self.show_twin_facts();
+        self.show_live();
     }
 
     /// Why an SN typed in box `i` of a half done cycle is refused.
@@ -614,12 +624,9 @@ impl State {
         }
         self.lamp = if o.ok { "ok".into() } else { "ng".into() };
         let mut xml_name = String::new();
-        let mut tone = if o.ok { "ok" } else { "ng" };
-        let mut text = if o.ok {
-            format!("All {} readings and the average {} {} inside {} … {} · shift {}", o.values.len(), xmlout::num(o.ave), p.unit.label(), xmlout::num(p.low), xmlout::num(p.max), o.shift)
-        } else {
-            ng_reason(p, &o)
-        };
+        let tone = if o.ok { "ok" } else { "ng" };
+        let text = if o.ok { ok_text(o.values.len()) } else { ng_reason(p, &o) };
+        let mut detail = format!("Shift {}", o.shift);
         let write = self.cfg.xml_enabled && (o.ok || !self.cfg.xml_ok_only);
         let mut job = None;
         if write {
@@ -635,9 +642,9 @@ impl State {
             });
             xml_name = "saving".into();
         } else if !self.cfg.xml_enabled {
-            text.push_str(" · XML writing is off (Settings)");
+            detail.push_str(" · XML is off");
         } else {
-            text.push_str(" · no XML (Settings: only OK cycles)");
+            detail.push_str(" · no XML for an NG cycle");
         }
         let rec = Record {
             time: o.time,
@@ -666,20 +673,20 @@ impl State {
             let id = job.id;
             if self.xml_tx.send(xmlout::Msg::Write(job)).is_ok() {
                 // the history row waits for the XML outcome (its XML column says where it went)
-                self.xml_wait.push_back(XmlWait { id, rec, text: text.clone(), ok: o.ok, sn: done.clone() });
-                self.set_status(format!("{} · saving the XML… · SN {} · {}", text, done, self.next_sn_text()), tone);
+                self.set_status(format!("{}. {}", text, self.next_sn_text()), tone, format!("{} · saving the XML… · SN {}", detail, done));
+                self.xml_wait.push_back(XmlWait { id, rec, text, detail, ok: o.ok, sn: done });
                 self.status_id = id;
                 return;
             }
             let mut rec = rec;
             rec.xml = "NOT SAVED (XML writer stopped)".into();
-            text = format!("{} but the XML was NOT saved (XML writer stopped)", if o.ok { "OK" } else { "NG" });
-            tone = "ng";
+            self.xml_trouble = "XML not saved".into();
             self.save_history(rec);
+            self.set_status(xml_lost_text(o.ok, false), "ng", format!("{} · XML writer stopped, start the app again · SN {}", detail, done));
         } else {
             self.save_history(rec);
+            self.set_status(format!("{}. {}", text, self.next_sn_text()), tone, format!("{} · SN {}", detail, done));
         }
-        self.set_status(format!("{} · SN {} · {}", text, done, self.next_sn_text()), tone);
         self.show_analyse();
     }
 
@@ -688,14 +695,16 @@ impl State {
             self.unsaved.push(rec.clone());
             self.toast(format!("History file busy ({}) · will retry", e), "wait");
         }
-        self.history.push(rec);
+        history::insert(&mut self.history, rec);
     }
 
     /// The XML thread finished a cycle's file (or kept it on this PC), or re-sent kept entries.
     fn on_xml_done(&mut self, d: xmlout::Done) {
-        let (id, xml_name, extra, tone) = match d {
+        // (id, the history's XML column, what the small print says, kept on this PC when it failed)
+        let (id, xml_name, extra, failed) = match d {
             xmlout::Done::Resent(n) => {
                 self.toast(format!("XML folder back · {} result(s) kept on this PC were added", n), "ok");
+                self.check_unsent();
                 return;
             }
             xmlout::Done::Saved { id, path, resent } => {
@@ -703,26 +712,39 @@ impl State {
                 if resent > 0 {
                     self.toast(format!("XML folder back · {} result(s) kept on this PC went first", resent), "ok");
                 }
-                (id, name.clone(), format!(" · XML saved: {}", name), None)
+                (id, name.clone(), format!("XML saved: {}", name), None)
             }
             xmlout::Done::Kept { id, error, kept } => {
-                self.toast(format!("XML not saved · {}", error), "ng");
-                let where_ = kept.map(|k| format!(" · kept in {} (sent when the folder is back)", k.display())).unwrap_or_default();
-                (id, format!("NOT SAVED ({})", error), format!(" but the XML was NOT saved to {} ({}){}", self.cfg.xml_dir, error, where_), Some("ng"))
+                self.toast(format!("XML not saved to {} · {}", self.cfg.xml_dir, error), "ng");
+                (id, format!("NOT SAVED ({})", error), error, Some(kept.is_some()))
             }
         };
+        self.check_unsent();
+        if failed == Some(false) {
+            self.xml_trouble = "XML not saved".into();
+        }
         let Some(pos) = self.xml_wait.iter().position(|w| w.id == id) else { return };
         let Some(w) = self.xml_wait.remove(pos) else { return };
         let mut rec = w.rec;
         rec.xml = xml_name;
         self.save_history(rec);
         if self.status_id == id {
-            let text = if tone.is_some() { format!("{}{}", if w.ok { "OK" } else { "NG" }, extra) } else { format!("{}{}", w.text, extra) };
-            let tone = tone.unwrap_or(if w.ok { "ok" } else { "ng" });
-            self.set_status(format!("{} · SN {} · {}", text, w.sn, self.next_sn_text()), tone);
+            let detail = format!("{} · {} · SN {}", w.detail, extra, w.sn);
+            match failed {
+                Some(kept) => self.set_status(xml_lost_text(w.ok, kept), "ng", detail),
+                None => self.set_status(format!("{}. {}", w.text, self.next_sn_text()), if w.ok { "ok" } else { "ng" }, detail),
+            }
+        } else {
+            self.show_live();
         }
         self.show_charts_live();
         self.show_analyse();
+    }
+
+    /// Do results wait on this PC for the XML folder?
+    fn check_unsent(&mut self) {
+        let waiting = std::fs::read_dir(self.cfg.data().join("XMLFiles_unsent")).is_ok_and(|mut d| d.next().is_some());
+        self.xml_trouble = if waiting { "XML waits on this PC".into() } else { String::new() };
     }
 
     /// Settings saved / start-up: what waits on this PC is offered to the XML folder at once.
@@ -790,8 +812,8 @@ impl State {
     /// The end of a finished cycle's status line.
     fn next_sn_text(&self) -> String {
         match self.sn_need() {
-            1 => "type the next screwdriver SN".into(),
-            n => format!("type the next {} screwdriver SNs", n),
+            1 => "Scan the next SN".into(),
+            n => format!("Scan the next {} SNs", n),
         }
     }
 
@@ -858,7 +880,7 @@ impl State {
                 self.set_sn_text(i, "");
                 self.show_sns();
                 self.focus_sn(i);
-                self.show_twin_facts();
+                self.show_live();
                 return;
             }
             Entry::Taken(code) => code,
@@ -871,33 +893,23 @@ impl State {
         boxes[i] = code.clone();
         self.sns[i] = code;
         self.lcd_note("");
-        let (next, tone, focus) = if running {
-            (self.sn_ready_text(), "info", i)
+        // the next box to scan, or one that is not in order; the last one in: those typed without
+        // Enter are taken with it
+        let focus = if running {
+            i
         } else {
             match sn::check(&boxes, need) {
-                // the last one is in: those typed without Enter are taken with it
                 Ok(sns) => {
                     self.take_sns(sns, &boxes);
-                    (self.sn_ready_text(), "info", i)
+                    i
                 }
-                Err(Problem::Missing(j)) => (format!("SN {} is in box {} · now type screwdriver SN {}", self.sns[i], i + 1, j + 1), "info", j),
-                Err(Problem::TooLong(j)) => (format!("Screwdriver SN {} is longer than {} characters · type it again", j + 1, sn::MAX_LEN), "wait", j),
-                Err(Problem::Duplicate(a, b)) => (format!("SN {} is in box {} and box {} · scan the other screwdriver", sn::clean(&boxes[b]), a + 1, b + 1), "wait", b),
+                Err(Problem::Missing(j) | Problem::TooLong(j) | Problem::Duplicate(_, j)) => j,
             }
         };
         self.show_sns();
         self.focus_sn(focus);
-        self.set_status(next, tone);
+        self.show_live();
         self.show_charts_live();
-        self.show_twin_facts();
-    }
-
-    /// The status line once every SN is taken.
-    fn sn_ready_text(&self) -> String {
-        match self.program() {
-            Some(p) => format!("SN {} · run the torque meter · {} readings", sn::join(&self.sns), p.count),
-            None => format!("SN {} · now select BU, Model and Station", sn::join(&self.sns)),
-        }
     }
 
     fn retry_history(&mut self) {
@@ -917,16 +929,17 @@ impl State {
     fn reset_cycle(&mut self) {
         self.cycle.reset();
         self.lamp.clear();
-        self.set_status("Cycle cleared · the next reading is the 1st torque", "info");
+        self.lcd_note("");
+        self.show_live();
         self.show_charts_live();
     }
 
     fn undo_box(&mut self) {
         if self.cycle.undo() {
-            self.set_status(format!("Last reading removed · {} more to go", self.cycle.count.saturating_sub(self.cycle.values.len())), "info");
-            self.show_charts_live();
+            self.lamp.clear();
+            self.show_live();
         } else if self.cycle.done.is_some() {
-            self.set_status("A finished cycle cannot be undone · press Reset cycle to start again", "wait");
+            self.toast("A finished cycle cannot be undone · Reset cycle starts again", "wait");
         }
     }
 
@@ -989,19 +1002,6 @@ impl State {
             if had {
                 self.toast("Program changed · the unfinished cycle was cleared", "wait");
             }
-            self.status = match &new {
-                Some(p) => (
-                    match sn::check(&self.sn_boxes(), self.sn_need()) {
-                        Ok(sns) => format!("SN {} · run the torque meter · {} readings make one cycle", sn::join(&sns), p.count),
-                        Err(_) => {
-                            let what = if self.sn_need() == 1 { "the screwdriver SN".to_string() } else { format!("the {} screwdriver SNs", self.sn_need()) };
-                            format!("Ready · type {}, then run the torque meter · {} readings make one cycle", what, p.count)
-                        }
-                    },
-                    "info".into(),
-                ),
-                None => ("Select BU, Model and Station".into(), "wait".into()),
-            };
             if self.cfg.demo && user {
                 self.start_link();
             }
@@ -1114,131 +1114,161 @@ impl State {
 
     // ------------------------------------------------------------------ Live screen
 
+    /// The big word on Live with its colour, and what the operator reads beside it with its tone.
+    fn headline(&self) -> (String, &'static str, String, String) {
+        if let Some(o) = &self.cycle.done {
+            let (word, tone) = if o.ok { ("OK", "ok") } else { ("NG", "ng") };
+            return (word.into(), tone, self.status.0.clone(), self.status.1.clone());
+        }
+        let Some(p) = self.program() else {
+            return ("Pick a station".into(), "wait", "Select BU, Model and Station".into(), String::new());
+        };
+        let n = self.cycle.values.len();
+        let boxes = self.sn_boxes();
+        if n == 0 {
+            let one = boxes.len() == 1;
+            let scan = match sn::check(&boxes, self.sn_need()) {
+                Ok(_) => return (format!("0 of {}", p.count), "run", "Ready for the 1st reading".into(), String::new()),
+                Err(Problem::Missing(_)) if one => "Scan the screwdriver SN".to_string(),
+                Err(Problem::Missing(_)) if boxes.iter().all(|b| sn::clean(b).is_empty()) => format!("Scan the {} screwdriver SNs", boxes.len()),
+                Err(Problem::Missing(i)) => format!("Now scan screwdriver SN {}", i + 1),
+                Err(Problem::TooLong(_)) if one => format!("The SN is longer than {} characters. Scan it again", sn::MAX_LEN),
+                Err(Problem::TooLong(i)) => format!("SN {} is longer than {} characters. Scan it again", i + 1, sn::MAX_LEN),
+                Err(Problem::Duplicate(a, b)) => format!("SN {} and SN {} are the same. Scan the other screwdriver", a + 1, b + 1),
+            };
+            return ("Scan".into(), "wait", scan, String::new());
+        }
+        let left = self.cycle.count.saturating_sub(n);
+        (format!("{} of {}", n, p.count), "run", format!("{} more reading{} to go", left, if left == 1 { "" } else { "s" }), String::new())
+    }
+
     fn show_live(&self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         let p = self.program();
-        let dash = "—".to_string();
-        let n = self.cycle.values.len();
-        st.set_fixed(model(vec![
-            fact("TORQUE UNIT", p.map(|p| p.unit.label().to_string()).unwrap_or(dash.clone()), ""),
-            fact("SET TORQUE", p.map(|p| xmlout::num(p.set)).unwrap_or(dash.clone()), ""),
-            fact("HI TORQUE", p.map(|p| xmlout::num(p.max)).unwrap_or(dash.clone()), ""),
-            fact("LOW TORQUE", p.map(|p| xmlout::num(p.low)).unwrap_or(dash.clone()), ""),
-            fact("NO. OF COUNT", p.map(|p| format!("{}/{}", n, p.count)).unwrap_or(dash.clone()), ""),
-        ]));
         st.set_jig_set(p.is_some_and(|p| !p.jig.is_empty()));
         st.set_jig_text(ss(match p {
             Some(p) if !p.jig.is_empty() => p.jig.as_str(),
             Some(_) => "not set",
             None => "—",
         }));
-        let count = p.map(|p| p.count as usize).unwrap_or(5);
-        let ordinal = ["1st", "2nd", "3rd", "4th", "5th"];
-        let mut boxes = Vec::new();
-        for i in 0..5 {
-            let v = self.cycle.values.get(i);
-            let current = p.is_some() && self.cycle.done.is_none() && i == n && i < count;
-            let (tone, sub) = match (v, p) {
-                (Some(v), Some(p)) if *v > p.max + 1e-9 && !judge(*v, p.low, p.max) => ("ng", "above Hi".to_string()),
-                (Some(v), Some(p)) if !judge(*v, p.low, p.max) => ("ng", "below Low".to_string()),
-                (Some(_), Some(_)) => ("ok", "within limits".to_string()),
-                _ if p.is_none() => ("", String::new()),
-                _ if i >= count => ("", "not used".to_string()),
-                _ if current => ("", "next reading".to_string()),
-                _ => ("", "waiting".to_string()),
-            };
-            boxes.push(BoxData {
-                title: ss(format!("{} torque", ordinal[i])),
-                sub: ss(sub),
-                value: ss(v.map(|v| xmlout::num(*v)).unwrap_or_else(|| "—".into())),
-                tone: ss(tone),
-                active: p.is_some() && i < count,
-                current,
-            });
+        let n = self.cycle.values.len();
+        let cells: Vec<CellData> = (0..p.map_or(5, |p| p.count as usize))
+            .map(|i| {
+                let v = self.cycle.values.get(i).copied();
+                let side = v.zip(p).map_or("", |(v, p)| side(v, p));
+                CellData {
+                    title: ss(ORDINAL[i.min(4)]),
+                    value: ss(v.map(xmlout::num).unwrap_or_else(|| "–".into())),
+                    sub: ss(side),
+                    tone: ss(if v.is_none() { "" } else if side.is_empty() { "ok" } else { "ng" }),
+                    next: p.is_some() && self.cycle.done.is_none() && i == n,
+                }
+            })
+            .collect();
+        // changed in place: a cell that fills moves only when it stays the same cell
+        let now = st.get_cells();
+        if now.row_count() == cells.len() {
+            for (i, c) in cells.into_iter().enumerate() {
+                if now.row_data(i).as_ref() != Some(&c) {
+                    now.set_row_data(i, c);
+                }
+            }
+        } else {
+            st.set_cells(model(cells));
         }
-        let done = self.cycle.done.as_ref();
-        let running_ave = if n > 0 { Some(mean2(&self.cycle.values)) } else { None };
-        boxes.push(BoxData {
-            title: ss("Average torque"),
-            sub: ss(match done {
-                Some(o) if o.ok => "OK · every reading inside Low … Hi",
-                Some(o) if p.is_some_and(|p| !judge(o.ave, p.low, p.max)) => "NG · average outside Low … Hi",
-                Some(_) => "NG · a reading outside Low … Hi",
-                None if n > 0 => "so far",
-                None => "after the last reading",
-            }),
-            value: ss(done.map(|o| xmlout::num(o.ave)).or(running_ave.map(xmlout::num)).unwrap_or_else(|| "—".into())),
-            tone: ss(match done {
-                Some(o) if o.ok => "avg-ok",
-                Some(_) => "avg-ng",
-                None => "",
-            }),
-            active: p.is_some(),
-            current: false,
-        });
-        st.set_boxes(model(boxes));
-        st.set_verdict(ss(match done {
-            Some(o) if o.ok => "OK",
-            Some(_) => "NG",
-            None => "",
-        }));
-        st.set_stage(ss(match p {
-            None => "NO PROGRAM".to_string(),
-            Some(p) if n == 0 => format!("READY · 0 / {}", p.count),
-            Some(p) => format!("RUN {} / {}", n, p.count),
-        }));
-        st.set_status_text(ss(&self.status.0));
-        st.set_status_tone(ss(&self.status.1));
+        let ave = self.cycle.done.as_ref().map(|o| o.ave).or((n > 0).then(|| mean2(&self.cycle.values)));
+        st.set_average(ss(ave.map(xmlout::num).unwrap_or_else(|| "–".into())));
+        let (stage, stage_tone, text, tone) = self.headline();
+        st.set_stage(ss(stage));
+        st.set_stage_tone(ss(stage_tone));
+        st.set_status_text(ss(text));
+        st.set_status_tone(ss(tone));
+        self.show_note();
+
         st.set_lamp(ss(&self.lamp));
-        st.set_lcd_unit(self.cfg.meter_unit.meter_slot());
+        self.show_judged();
+        self.show_today();
     }
 
-    fn show_twin_facts(&self) {
+    /// The meter's value on the live display.
+    fn show_value(&mut self, f: &frame::Frame) {
+        self.shown = Shown { text: format!("{:.*}", f.decimals as usize, f.value), value: f.value, record: f.record };
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_lcd_decimals(f.decimals as i32);
+            st.set_lcd(ss(&self.shown.text));
+            st.set_lcd_value(f.value as f32);
+            st.set_lcd_seg(ss(seg_text(&self.shown.text)));
+            st.set_lcd_record(ss(f.record.map(|r| format!("{:03}", r)).unwrap_or_default()));
+        }
+        self.show_judged();
+    }
+
+    /// The live value against the program: inside or outside, in the program's unit, its place on
+    /// the bar. Nothing is said about a direction that is not used, zero, or a memory record.
+    fn show_judged(&self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        let link_tone = match self.link_tone {
-            Tone::Ok => "ok",
-            Tone::Bad => "ng",
-            Tone::Demo => "info",
-            Tone::Wait => "wait",
+        let from = self.cfg.meter_unit;
+        st.set_lcd_unit(from.meter_slot());
+        st.set_lcd_unit_text(ss(from.label()));
+        let p = self.program();
+        st.set_bar_on(p.is_some());
+        let Some(p) = p else {
+            st.set_live_word(ss(""));
+            st.set_live_tone(ss(""));
+            st.set_live_other(ss(""));
+            return;
         };
-        let today = Local::now().date_naive();
+        st.set_bar_low(ss(xmlout::num(p.low)));
+        st.set_bar_set(ss(xmlout::num(p.set)));
+        st.set_bar_hi(ss(xmlout::num(p.max)));
+        // Low at a quarter of the bar, Hi at three quarters
+        let at = |v: f64| if p.max > p.low { (0.25 + 0.5 * (v - p.low) / (p.max - p.low)).clamp(0.0, 1.0) as f32 } else { 0.5 };
+        st.set_bar_set_at(at(p.set));
+        let v = if self.shown.record.is_some() || self.shown.text.is_empty() { None } else { self.cfg.direction.accept(self.shown.value) };
+        let v = v.map(|v| in_unit(v, from, p.unit));
+        st.set_live_at(v.map_or(0.0, at));
+        let (word, tone) = match v.map(|v| side(v, p)) {
+            None => ("", ""),
+            Some("above Hi") => ("Above Hi", "ng"),
+            Some("below Low") => ("Below Low", "ng"),
+            Some(_) => ("Inside limits", "ok"),
+        };
+        st.set_live_word(ss(word));
+        st.set_live_tone(ss(tone));
+        // another unit: what is judged and kept
+        st.set_live_other(ss(match v {
+            _ if p.unit == from => String::new(),
+            Some(v) => format!("= {} {}", xmlout::num(v), p.unit.label()),
+            None => format!("limits in {}", p.unit.label()),
+        }));
+    }
+
+    /// The small print: what became of the finished cycle, or the shift the next one will count in.
+    fn show_note(&self) {
+        let Some(ui) = self.ui() else { return };
+        ui.global::<Store>().set_status_detail(ss(if self.cycle.done.is_some() {
+            self.detail.clone()
+        } else {
+            format!("Shift {}{}", self.cfg.shift.at(Local::now()).0, if self.cfg.shift.manual { " · set by hand" } else { "" })
+        }));
+    }
+
+    /// Today's cycles of this program, and the XML files when something is wrong.
+    fn show_today(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let now = Local::now();
         let key = self.program().map(|p| p.title());
         let (mut ok, mut ng) = (0, 0);
-        for r in self.history.iter().filter(|r| r.time.date_naive() == today && Some(r.key()) == key) {
+        for r in self.history.iter().filter(|r| r.time.date_naive() == now.date_naive() && Some(r.key()) == key) {
             if r.ok { ok += 1 } else { ng += 1 }
         }
-        let p = self.program();
-        let unit_note = match p {
-            Some(p) if p.unit != self.cfg.meter_unit => (format!("{} → {}", self.cfg.meter_unit.label(), p.unit.label()), "wait"),
-            _ => (self.cfg.meter_unit.label().to_string(), ""),
-        };
-        // a half done cycle has its SNs; before it, what the boxes hold is what a reading would use
-        let boxes = self.sn_boxes();
-        let sns = if self.cycle.running() { Ok(self.sns.clone()) } else { sn::check(&boxes, self.sn_need()) };
-        let (sn_text, sn_tone) = match sns {
-            Ok(sns) => (sn::join(&sns), "ok"),
-            Err(Problem::Missing(_)) if boxes.len() == 1 => ("type it first".to_string(), "wait"),
-            Err(Problem::TooLong(_)) if boxes.len() == 1 => ("too long".to_string(), "wait"),
-            Err(Problem::TooLong(i)) => (format!("SN {} too long", i + 1), "wait"),
-            Err(Problem::Duplicate(..)) => ("same SN twice".to_string(), "wait"),
-            Err(Problem::Missing(_)) => (format!("{} of {} typed", boxes.iter().filter(|b| !sn::clean(b).is_empty()).count(), boxes.len()), "wait"),
-        };
-        st.set_twin_facts(model(vec![
-            fact("Screwdriver SN", sn_text, sn_tone),
-            fact("Jig", p.map(|p| if p.jig.is_empty() { "not set" } else { p.jig.as_str() }).unwrap_or("—"), ""),
-            fact("Meter link", &self.link_text, link_tone),
-            fact("Shift", { let (a, b) = self.cfg.shift.at(Local::now()); format!("{} · {}{}", a, b, if self.cfg.shift.manual { " (by hand)" } else { "" }) }, if self.cfg.shift.manual { "wait" } else { "" }),
-            fact("Last reading", self.last_live.as_ref().map(|(t, v)| format!("{} · {}", v, ago(*t))).unwrap_or_else(|| "none yet".into()), ""),
-            fact("Meter unit", unit_note.0, unit_note.1),
-            fact("Today (this program)", format!("OK {} · NG {}", ok, ng), if ng > 0 { "ng" } else if ok > 0 { "ok" } else { "" }),
-            fact(
-                if !self.cfg.xml_enabled { "XML" } else if self.cfg.xml_ok_only { "XML (OK only)" } else { "XML (OK + NG)" },
-                if self.cfg.xml_enabled { self.cfg.xml_dir.clone() } else { "off".into() },
-                if self.cfg.xml_enabled { "" } else { "wait" },
-            ),
-        ]));
+        st.set_today_ok(ss(ok.to_string()));
+        st.set_today_ng(ss(ng.to_string()));
+        st.set_xml_note(ss(if self.cfg.xml_enabled { self.xml_trouble.as_str() } else { "XML is off" }));
     }
 
     fn size(&self, id: &str) -> (f32, f32) {
@@ -1249,28 +1279,35 @@ impl State {
         self.history.iter().filter(|r| r.key() == key).collect()
     }
 
-    fn show_charts_live(&self) {
+    fn show_charts_live(&mut self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         if st.get_page() != "live" {
             return;
         }
-        let lim = self.limits();
         let p = self.program();
-        let (w, h) = self.size("cycle");
-        let ave = self.cycle.done.as_ref().map(|o| o.ave);
-        st.set_ch_cycle(to_chart(charts::cycle(w, h, &self.cycle.values, p.map(|p| p.count as usize).unwrap_or(5), lim, ave)));
         let last = p.map(|p| history::last_of(&self.history, &p.title(), LIVE_CYCLES)).unwrap_or_default();
         // an older cycle may be in another unit than the program has now
         let aves: Vec<f64> = last.iter().map(|r| p.map_or(r.ave, |p| in_unit(r.ave, r.unit, p.unit))).collect();
         let oks: Vec<bool> = last.iter().map(|r| r.ok).collect();
         let times: Vec<DateTime<Local>> = last.iter().map(|r| r.time).collect();
+        let newest = last.last().map(|r| (r.key(), r.time));
         let (w, h) = self.size("trend");
         // the size chart.slint draws the labels in
-        let font = 0.72 * ui.global::<Theme>().get_rem();
-        let note = if p.is_some() { "No finished cycles yet" } else { "Select a program" };
-        st.set_ch_trend(to_chart(charts::trend_dated(w, h, font, &aves, &oks, &times, lim, note)));
+        let font = ui.global::<Theme>().get_t_chart();
+        let note = if p.is_some() { "No finished cycles yet" } else { "Pick a station to see its last cycles" };
+        st.set_trend_title(ss(p.map(|p| format!("Last {} cycles of {}", LIVE_CYCLES, p.station)).unwrap_or_else(|| format!("Last {} cycles", LIVE_CYCLES))));
+        let sc = charts::live(w, h, font, &aves, &oks, &times, self.limits(), note);
+        st.set_trend_step(sc.step);
+        st.set_trend_right(sc.right);
+        st.set_ch_trend_base(to_chart(sc.base));
+        st.set_ch_trend(to_chart(sc.run));
         st.set_trend_any(!last.is_empty());
+        // one more cycle of the same station: the chart steps to the left
+        if matches!((&self.trend_last, &newest), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1) {
+            st.set_trend_added(st.get_trend_added() + 1);
+        }
+        self.trend_last = newest;
     }
 
     // ------------------------------------------------------------------ Analyse
@@ -1919,7 +1956,6 @@ impl State {
     fn m_disconnect(&mut self) {
         self.link_stopped = true;
         self.start_link();
-        self.show_twin_facts();
         self.show_meter_page();
     }
 
@@ -1932,7 +1968,6 @@ impl State {
         if relink && !self.link_stopped {
             self.start_link();
         }
-        self.show_twin_facts();
         self.show_live();
         self.show_meter_page();
     }
@@ -2256,7 +2291,6 @@ impl State {
         st.set_s_pw2(ss(""));
         self.show_settings();
         self.show_live();
-        self.show_twin_facts();
         self.show_analyse();
         let text = if notes.is_empty() { "Settings saved".to_string() } else { format!("Settings saved · {}", notes.join(" · ")) };
         self.s_note(&text, if text.contains("not") { "wait" } else { "ok" });
@@ -2311,8 +2345,8 @@ impl State {
         match page.as_str() {
             "live" => {
                 self.show_selection();
+                self.check_unsent();
                 self.show_live();
-                self.show_twin_facts();
                 self.show_charts_live();
             }
             "analyse" => self.show_analyse(),
@@ -2383,23 +2417,56 @@ fn parse_when(date: &str, time: &str) -> Option<DateTime<Local>> {
         .and_then(|n| n.and_local_timezone(Local).earliest())
 }
 
-/// Why a cycle is NG: every reading outside Low..Hi by number, then the average.
+/// The link in the few words the header has room for: the meter, or what is wrong.
+fn link_short(tone: Tone, text: &str, port: &str) -> String {
+    if tone == Tone::Ok {
+        return format!("KTM-150 on {}", port);
+    }
+    let first = text.split(" · ").next().unwrap_or(text);
+    match first.split_once(": ") {
+        Some((what, _)) if what.ends_with(" lost") => what.into(),
+        Some((what, _)) => format!("{} does not open", what),
+        None => first.trim_end_matches(" by another program").into(),
+    }
+}
+
+const ORDINAL: [&str; 5] = ["1st", "2nd", "3rd", "4th", "5th"];
+
+/// Which limit a value is outside of ("": inside both).
+fn side(v: f64, p: &Program) -> &'static str {
+    if judge(v, p.low, p.max) {
+        ""
+    } else if v > p.max {
+        "above Hi"
+    } else {
+        "below Low"
+    }
+}
+
+fn ok_text(n: usize) -> String {
+    if n == 1 { "The reading is inside the limits".into() } else { format!("All {} readings are inside the limits", n) }
+}
+
+/// Why a cycle is NG, short enough to read at a glance (the red cells show each reading).
 fn ng_reason(p: &Program, o: &Outcome) -> String {
-    const ORD: [&str; 5] = ["1st", "2nd", "3rd", "4th", "5th"];
-    let mut why: Vec<String> = Vec::new();
-    for (i, v) in o.values.iter().enumerate() {
-        if !judge(*v, p.low, p.max) {
-            let side = if *v > p.max { format!("above Hi {}", xmlout::num(p.max)) } else { format!("below Low {}", xmlout::num(p.low)) };
-            why.push(format!("{} torque {} {}", ORD[i.min(4)], xmlout::num(*v), side));
+    let limit = |side: &str| xmlout::num(if side == "above Hi" { p.max } else { p.low });
+    let bad: Vec<(usize, f64, &str)> = o.values.iter().enumerate().map(|(i, v)| (i, *v, side(*v, p))).filter(|b| !b.2.is_empty()).collect();
+    match bad.as_slice() {
+        [] => {
+            let s = side(o.ave, p);
+            format!("The average {} is {} {}", xmlout::num(o.ave), s, limit(s))
         }
+        [(i, v, s)] => format!("{} reading {} is {} {}", ORDINAL[*i.min(&4)], xmlout::num(*v), s, limit(s)),
+        [(i, v, s), (j, w, t)] => format!("{} {} {}, {} {} {}", ORDINAL[*i.min(&4)], xmlout::num(*v), s, ORDINAL[*j.min(&4)], xmlout::num(*w), t),
+        _ => format!("{} of {} readings are outside {} to {}", bad.len(), o.values.len(), xmlout::num(p.low), xmlout::num(p.max)),
     }
-    if !judge(o.ave, p.low, p.max) {
-        let side = if o.ave > p.max { "above Hi" } else { "below Low" };
-        why.push(format!("average {} {}", xmlout::num(o.ave), side));
-    } else if !why.is_empty() {
-        why.push(format!("average {} inside, but every reading must be", xmlout::num(o.ave)));
-    }
-    format!("NG · {} · shift {}", why.join(" · "), o.shift)
+}
+
+/// The result is known but its file is not where it should be.
+fn xml_lost_text(ok: bool, kept: bool) -> String {
+    let word = if ok { "OK" } else { "NG" };
+    // that the file waits on this PC is told beside the buttons, for as long as it does
+    if kept { format!("{}, but the XML folder is not reachable", word) } else { format!("{}, but the XML was not saved", word) }
 }
 
 #[derive(Clone, Copy)]
@@ -2504,6 +2571,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         cycle_prog: None,
         cycle: Cycle::new(1),
         status: (String::new(), String::new()),
+        detail: String::new(),
         lamp: String::new(),
         link: None,
         tx,
@@ -2518,7 +2586,8 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         mem_last: None,
         last_live: None,
         frames: 0,
-        lcd: "----".into(),
+        shown: Shown::default(),
+        trend_last: None,
         sizes: HashMap::new(),
         raw: VecDeque::new(),
         raw_dirty: false,
@@ -2537,6 +2606,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         xml_done,
         xml_wait: VecDeque::new(),
         xml_next_id: 0,
+        xml_trouble: String::new(),
         status_id: 0,
         search_level: -1,
         search_hits: Vec::new(),
@@ -2671,4 +2741,23 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     // stop the meter thread before the window goes away
     shared.borrow_mut().link = None;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_header_says_what_is_wrong_with_the_link() {
+        let bad = |t| link_short(Tone::Bad, t, "COM9");
+        assert_eq!(link_short(Tone::Ok, "COM9 · 19200 8N2", "COM9"), "KTM-150 on COM9");
+        assert_eq!(bad("COM9 not found · meter unplugged?"), "COM9 not found");
+        assert_eq!(bad("COM9 is in use by another program"), "COM9 is in use");
+        assert_eq!(bad("COM9 lost: Device not configured (os error 6)"), "COM9 lost");
+        assert_eq!(bad("COM9: Invalid argument"), "COM9 does not open");
+        assert_eq!(bad("No COM port · pick one on the Torque Meter tab"), "No COM port");
+        assert_eq!(link_short(Tone::Demo, "Demo meter · no hardware", "DEMO"), "Demo meter");
+        assert_eq!(link_short(Tone::Wait, "Disconnected · press Connect on the Torque Meter tab", ""), "Disconnected");
+        assert_eq!(link_short(Tone::Wait, "Opening COM9", ""), "Opening COM9");
+    }
 }

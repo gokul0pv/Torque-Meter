@@ -1,4 +1,4 @@
-// A chart drawn from paths and shapes that src/charts.rs computes in this element's own pixels.
+// Charts drawn from paths and shapes that src/charts.rs computes in the element's own pixels.
 
 import { Theme } from "theme.slint";
 import { Store, ChartData } from "store.slint";
@@ -15,35 +15,22 @@ component Layer inherits Path {
     fit: fill;
 }
 
-export component Chart inherits Rectangle {
-    in property <string> chart-id;
+// What one ChartData holds, one thing over the other.
+component Plot inherits Rectangle {
     in property <ChartData> data;
-    min-height: 7 * Theme.rem;
-    vertical-stretch: 1;
-    clip: true;
-    property <length> w: self.width;
-    property <length> h: self.height;
-    changed w => {
-        Store.chart-size(root.chart-id, root.w, root.h);
-    }
-    changed h => {
-        Store.chart-size(root.chart-id, root.w, root.h);
-    }
-    // the labels follow rem, which settles a moment after the window's size
-    property <length> rem: Theme.rem;
-    changed rem => {
-        Store.chart-size(root.chart-id, root.w, root.h);
-    }
-    init => {
-        Store.chart-size(root.chart-id, root.w, root.h);
-    }
-
+    in property <length> w;
+    in property <length> h;
+    // the white ring round a point
+    in property <length> ring: 1px;
+    width: root.w;
+    height: root.h;
     if root.data.band: Rectangle {
         x: root.data.band-x;
         y: root.data.band-y;
         width: root.data.band-w;
         height: root.data.band-h;
-        background: Theme.ok.with-alpha(0.10);
+        border-radius: 6px;
+        background: #f0f7f2;
     }
     Layer {
         w: root.w;
@@ -51,6 +38,12 @@ export component Chart inherits Rectangle {
         commands: root.data.grid;
         stroke: Theme.line-soft;
         stroke-width: 1px;
+    }
+    if root.data.fill != "": Layer {
+        w: root.w;
+        h: root.h;
+        commands: root.data.fill;
+        fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.28) 0%, Theme.accent.with-alpha(0) 85%);
     }
     for b in root.data.bars: Rectangle {
         x: b.x;
@@ -76,8 +69,8 @@ export component Chart inherits Rectangle {
         height: d.size;
         border-radius: d.size / 2;
         background: d.color;
-        border-width: 1px;
-        border-color: #ffffff;
+        border-width: root.ring;
+        border-color: Theme.surface;
     }
     for l in root.data.labels: Text {
         property <length> tw: self.preferred-width;
@@ -85,25 +78,88 @@ export component Chart inherits Rectangle {
         x: l.halign == 0 ? l.x : l.halign == 1 ? l.x - tw / 2 : l.x - tw;
         y: l.valign == 0 ? l.y : l.valign == 1 ? l.y - th / 2 : l.y - th;
         text: l.text;
-        font-size: 0.72 * Theme.rem;
-        font-weight: 600;
+        font-size: Theme.t-chart;
+        font-weight: l.strong ? 600 : 400;
         color: l.color;
     }
-    if root.data.empty: Rectangle {
-        width: empty-text.preferred-width + 1.8 * Theme.rem;
-        height: empty-text.preferred-height + 0.9 * Theme.rem;
-        x: (root.width - self.width) / 2;
-        y: (root.height - self.height) / 2;
-        border-radius: self.height / 2;
-        background: Theme.inner;
-        border-width: 1px;
-        border-color: Theme.line-soft;
-        empty-text := Text {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            text: root.data.note;
-            color: Theme.faint;
-            font-size: 0.85 * Theme.rem;
+    if root.data.empty: Text {
+        width: root.w;
+        height: root.h;
+        text: root.data.note;
+        color: Theme.faint;
+        font-size: Theme.t-body;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Tells src/gui.rs how big the chart is, which then sends the shapes for that size.
+component Sized inherits Rectangle {
+    in property <string> chart-id;
+    min-height: 7 * Theme.rem;
+    vertical-stretch: 1;
+    clip: true;
+    property <length> w: self.width;
+    property <length> h: self.height;
+    // the labels follow rem, which settles a moment after the window's size
+    property <length> rem: Theme.rem;
+    changed w => {
+        Store.chart-size(root.chart-id, root.w, root.h);
+    }
+    changed h => {
+        Store.chart-size(root.chart-id, root.w, root.h);
+    }
+    changed rem => {
+        Store.chart-size(root.chart-id, root.w, root.h);
+    }
+    init => {
+        Store.chart-size(root.chart-id, root.w, root.h);
+    }
+}
+
+export component Chart inherits Sized {
+    in property <ChartData> data;
+    Plot {
+        w: root.width;
+        h: root.height;
+        data: root.data;
+    }
+}
+
+// Live's chart: the limits stand still, the curve steps to the left when a cycle is added.
+export component LiveChart inherits Sized {
+    chart-id: "trend";
+    // counts up with each cycle added to what is shown; `behind` is how far the curve still has to go
+    property <int> added: Store.trend-added;
+    property <length> behind: 0px;
+    property <bool> jump;
+    animate behind { duration: root.jump ? 0ms : Theme.d-count; easing: ease-out; }
+    changed added => {
+        root.jump = true;
+        root.behind = Store.trend-step;
+        root.jump = false;
+        root.behind = 0px;
+    }
+    Plot {
+        w: root.width;
+        h: root.height;
+        data: Store.ch-trend-base;
+    }
+    // only the plot's width: what steps in does not cross the names of the limits
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: Store.trend-right;
+        height: root.height;
+        clip: root.behind != 0px;
+        Plot {
+            x: root.behind;
+            y: 0;
+            w: root.width;
+            h: root.height;
+            ring: 2px;
+            data: Store.ch-trend;
         }
     }
 }
