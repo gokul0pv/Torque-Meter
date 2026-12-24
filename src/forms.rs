@@ -39,6 +39,7 @@ pub struct SettingsForm {
     pub xml: String,
     pub xml_on: bool,
     pub xml_ok: bool,
+    pub animations: bool,
     pub password: String,
     pub repeat: String,
     pub starts: [String; 3],
@@ -56,6 +57,7 @@ impl SettingsForm {
             xml: c.xml_dir.clone(),
             xml_on: c.xml_enabled,
             xml_ok: c.xml_ok_only,
+            animations: c.animations,
             password: String::new(),
             repeat: String::new(),
             starts: c.shift.starts.clone(),
@@ -131,11 +133,12 @@ mod tests {
         let saved = Settings::default();
         let same = SettingsForm::of(&saved);
         assert!(!same.changed(&saved));
-        let edits: [fn(&mut SettingsForm); 12] = [
+        let edits: [fn(&mut SettingsForm); 13] = [
             |f| f.data.push('x'),
             |f| f.xml.push('x'),
             |f| f.xml_on = !f.xml_on,
             |f| f.xml_ok = !f.xml_ok,
+            |f| f.animations = !f.animations,
             |f| f.password = "new".into(),
             |f| f.repeat = " ".into(),
             |f| f.starts[0] = "06:00".into(),

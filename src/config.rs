@@ -64,6 +64,8 @@ pub struct Settings {
     pub last_model: String,
     pub last_station: String,
     pub shift: ShiftRule,
+    /// movement in the window (off for a slow PC: everything changes at once)
+    pub animations: bool,
 }
 
 pub fn hash(pw: &str) -> String {
@@ -108,6 +110,7 @@ impl Default for Settings {
             last_model: String::new(),
             last_station: String::new(),
             shift: ShiftRule::default(),
+            animations: true,
         }
     }
 }
@@ -170,6 +173,7 @@ impl Settings {
         for (i, k) in ["shift_a", "shift_b", "shift_c"].iter().enumerate() {
             if let Some(v) = t(k).filter(|v| crate::shift::parse_hm(v).is_some()) { s.shift.starts[i] = v; }
         }
+        if let Some(v) = b("animations") { s.animations = v; }
         if let Some(v) = b("shift_manual") { s.shift.manual = v; }
         if let Some(v) = t("shift_manual_name").filter(|v| crate::shift::NAMES.contains(&v.as_str())) { s.shift.manual_shift = v; }
         if let Some(v) = t("shift_manual_date") { s.shift.manual_date = v; }
@@ -203,6 +207,7 @@ impl Settings {
         m.insert("shift_manual".into(), json!(self.shift.manual));
         m.insert("shift_manual_name".into(), json!(self.shift.manual_shift));
         m.insert("shift_manual_date".into(), json!(self.shift.manual_date));
+        m.insert("animations".into(), json!(self.animations));
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }

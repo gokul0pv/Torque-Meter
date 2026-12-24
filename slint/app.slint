@@ -1,10 +1,9 @@
-// Smart Torque Meter window: header + tabs, the current screen, sign-in and confirm dialogs, toasts.
+// Smart Torque Meter window: header with the tabs, the current screen, sign-in and other dialogs, toasts.
 // Drawn by Slint's software renderer: no browser engine, no GPU driver, no runtime to install.
 
-import { LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store, Fact, BoxData, Series, Dot, Bar, ChartLabel, ChartData, ProgRow, TreeRow, HistRow, LineData, ReadRow } from "store.slint";
-import { Btn, Lock, Field, Note } from "widgets.slint";
+import { Btn, Input, Field, Note, Segmented, Enter } from "widgets.slint";
 import { LivePage } from "live.slint";
 import { ProgramPage } from "program.slint";
 import { AnalysePage } from "analyse.slint";
@@ -15,45 +14,44 @@ import { DummyPage } from "dummy.slint";
 
 export { Theme, Store, Fact, BoxData, Series, Dot, Bar, ChartLabel, ChartData, ProgRow, TreeRow, HistRow, LineData, ReadRow }
 
-component Tab inherits Rectangle {
-    in property <string> text;
-    in property <string> id;
-    in property <bool> locked;
-    callback go(string);
-    property <bool> on: Store.page == root.id;
-    height: 2.4 * Theme.rem;
-    min-width: row.preferred-width + (Theme.win-width > 1250px ? 1.6 : 0.9) * Theme.rem;
-    horizontal-stretch: 0;
-    border-radius: Theme.r-md;
-    background: on ? Theme.accent : ta.has-hover ? #374151 : transparent;
-    row := HorizontalLayout {
-        spacing: 0.4 * Theme.rem;
-        alignment: center;
-        if root.locked: VerticalLayout {
-            alignment: center;
-            Lock {
-                tint: root.on ? #ffffff : #9ca3af;
-            }
-        }
-        Text {
-            text: root.text;
-            color: root.on ? #ffffff : Theme.bar-ink;
-            font-weight: 700;
-            font-size: 0.92 * Theme.rem;
-            vertical-alignment: center;
-        }
+// A dialog over the dimmed window. The content goes in the panel, one under the other.
+component Dialog inherits Rectangle {
+    in property <string> title;
+    in property <length> panel-width: 27 * Theme.rem;
+    property <float> shown: 0;
+    animate shown { duration: Theme.d-move; easing: ease-out; }
+    init => {
+        root.shown = 1;
     }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.go(root.id);
+    background: #17191c.with-alpha(0.5 * root.shown);
+    TouchArea { }
+    Rectangle {
+        width: root.panel-width;
+        height: box.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2.4 + (1 - root.shown) * 1 * Theme.rem;
+        opacity: root.shown;
+        background: Theme.surface;
+        border-radius: Theme.r-lg;
+        box := VerticalLayout {
+            padding: 1.6 * Theme.rem;
+            spacing: 0.9 * Theme.rem;
+            Text {
+                text: root.title;
+                font-size: 1.45 * Theme.rem;
+                font-weight: 600;
+                color: Theme.ink;
+                wrap: word-wrap;
+            }
+            @children
         }
     }
 }
 
-component Scrim inherits Rectangle {
-    background: #0b1220a0;
-    TouchArea { }
+component DialogText inherits Text {
+    wrap: word-wrap;
+    color: Theme.subtle;
+    font-size: Theme.t-body;
 }
 
 export component App inherits Window {
@@ -64,7 +62,7 @@ export component App inherits Window {
     min-width: 1000px;
     min-height: 620px;
     background: Theme.canvas;
-    default-font-family: "Segoe UI";
+    default-font-family: Theme.sans;
     default-font-size: Theme.rem;
 
     property <length> ww: self.width;
@@ -78,6 +76,13 @@ export component App inherits Window {
     init => {
         Theme.win-width = self.ww;
         Theme.win-height = self.wh;
+    }
+
+    // the screens behind the tabs, in the order of the tabs
+    property <[string]> tab-pages: ["live", "program", "meter", "analyse", "raw", "settings"];
+    pure function tab-of(p: string) -> int {
+        // Dummy XML is reached from Settings
+        return p == "live" ? 0 : p == "program" ? 1 : p == "meter" ? 2 : p == "analyse" ? 3 : p == "raw" ? 4 : 5;
     }
 
     function go(p: string) {
@@ -94,153 +99,102 @@ export component App inherits Window {
     VerticalLayout {
         // ---- header
         Rectangle {
-            height: 3.7 * Theme.rem;
-            background: Theme.bar;
+            height: 4 * Theme.rem;
+            background: Theme.surface;
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line-soft;
+            }
             HorizontalLayout {
                 padding-left: Theme.pad;
                 padding-right: Theme.pad;
                 spacing: 0.8 * Theme.rem;
-                VerticalLayout {
-                    alignment: center;
-                    Image {
-                        source: @image-url("../assets/logo-small.png");
-                        width: 2.5 * Theme.rem;
-                        height: 2.5 * Theme.rem;
-                    }
-                }
-                if Theme.win-width > 1150px: VerticalLayout {
-                    alignment: center;
-                    spacing: 0;
-                    Text {
-                        text: "SMART TORQUE METER";
-                        color: #ffffff;
-                        font-weight: 800;
-                        font-size: 1.0 * Theme.rem;
-                        letter-spacing: 0.08 * Theme.rem;
-                    }
-                    Text {
-                        text: "Digital torque meter KTM-150";
-                        color: #9ca3af;
-                        font-size: 0.72 * Theme.rem;
-                    }
-                }
-                if Theme.win-width > 1250px: VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 1px;
-                        height: 1.8 * Theme.rem;
-                        background: #4b5563;
-                    }
-                }
-                if Theme.win-width > 1250px: VerticalLayout {
-                    alignment: center;
-                    Image {
-                        source: @image-url("../assets/flex.png");
-                        height: 1.35 * Theme.rem;
-                        width: 1.35 * Theme.rem * 400 / 172;
-                    }
-                }
-                Rectangle {
+                // both sides take the same room, so the tabs are in the middle
+                HorizontalLayout {
                     horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    alignment: start;
+                    spacing: 0.75 * Theme.rem;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("../assets/logo-small.png");
+                            width: 2.2 * Theme.rem;
+                            height: 2.2 * Theme.rem;
+                        }
+                    }
+                    Text {
+                        text: "Smart Torque Meter";
+                        color: Theme.ink;
+                        font-weight: 600;
+                        font-size: (Theme.win-width > 1150px ? 1.26 : 1.05) * Theme.rem;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("../assets/flex.png");
+                            height: 1.05 * Theme.rem;
+                            width: self.height * 400 / 174;
+                        }
+                    }
                 }
                 VerticalLayout {
                     alignment: center;
+                    Segmented {
+                        tight: Theme.win-width < 1250px;
+                        items: [
+                            { text: "Live" },
+                            { text: "Program", locked: !Store.engineer },
+                            { text: "Torque Meter", locked: !Store.engineer },
+                            { text: "Analyse", locked: !Store.engineer },
+                            { text: "Raw", locked: !Store.engineer },
+                            { text: "Settings", locked: !Store.engineer },
+                        ];
+                        index: root.tab-of(Store.page);
+                        picked(i) => {
+                            root.go(root.tab-pages[i]);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    alignment: end;
+                    spacing: 0.9 * Theme.rem;
                     HorizontalLayout {
-                        spacing: 0.3 * Theme.rem;
-                        Tab {
-                            text: "Live";
-                            id: "live";
-                            go(p) => {
-                                root.go(p);
+                        spacing: 0.45 * Theme.rem;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 0.55 * Theme.rem;
+                                height: 0.55 * Theme.rem;
+                                border-radius: self.width / 2;
+                                background: Store.link-tone == "ok" ? Theme.ok : Store.link-tone == "bad" ? Theme.ng : Store.link-tone == "demo" ? Theme.accent : Theme.wait;
+                                animate background { duration: Theme.d-move; }
                             }
                         }
-                        Tab {
-                            text: "Program";
-                            id: "program";
-                            locked: !Store.engineer;
-                            go(p) => {
-                                root.go(p);
-                            }
-                        }
-                        Tab {
-                            text: "Torque Meter";
-                            id: "meter";
-                            locked: !Store.engineer;
-                            go(p) => {
-                                root.go(p);
-                            }
-                        }
-                        Tab {
-                            text: "Analyse";
-                            id: "analyse";
-                            locked: !Store.engineer;
-                            go(p) => {
-                                root.go(p);
-                            }
-                        }
-                        Tab {
-                            text: "Raw";
-                            id: "raw";
-                            locked: !Store.engineer;
-                            go(p) => {
-                                root.go(p);
-                            }
-                        }
-                        Tab {
-                            text: "Settings";
-                            id: "settings";
-                            locked: !Store.engineer;
-                            go(p) => {
-                                root.go(p);
-                            }
+                        Text {
+                            text: Store.link-short;
+                            color: Store.link-tone == "ok" ? Theme.ok : Store.link-tone == "bad" ? Theme.ng-ink : Store.link-tone == "demo" ? Theme.accent-ink : Theme.wait;
+                            max-width: (Theme.win-width > 1250px ? 17 : 10) * Theme.rem;
+                            font-size: Theme.t-body;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
-                }
-                Rectangle {
-                    width: 0.4 * Theme.rem;
-                }
-                // link chip
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        height: 1.9 * Theme.rem;
-                        width: min(chip.preferred-width, (Theme.win-width > 1250px ? 17 : 10) * Theme.rem);
-                        border-radius: self.height / 2;
-                        background: Store.link-tone == "ok" ? #14532d : Store.link-tone == "bad" ? #7f1d1d : Store.link-tone == "demo" ? #4c1d95 : #78350f;
-                        chip := HorizontalLayout {
-                            padding-left: 0.7 * Theme.rem;
-                            padding-right: 0.7 * Theme.rem;
-                            spacing: 0.4 * Theme.rem;
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 0.55 * Theme.rem;
-                                    height: 0.55 * Theme.rem;
-                                    border-radius: self.width / 2;
-                                    background: Store.link-tone == "ok" ? #4ade80 : Store.link-tone == "bad" ? #f87171 : Store.link-tone == "demo" ? #c4b5fd : #fbbf24;
+                    VerticalLayout {
+                        alignment: center;
+                        Btn {
+                            text: Store.engineer ? "Sign out" : "Engineer";
+                            clicked => {
+                                if Store.engineer {
+                                    Store.logout();
+                                } else {
+                                    root.go("program");
                                 }
-                            }
-                            Text {
-                                text: Store.link-text;
-                                color: #ffffff;
-                                font-size: 0.78 * Theme.rem;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Btn {
-                        text: Store.engineer ? "Sign out" : "Engineer";
-                        kind: "dark";
-                        clicked => {
-                            if Store.engineer {
-                                Store.logout();
-                            } else {
-                                root.go("program");
                             }
                         }
                     }
@@ -250,216 +204,194 @@ export component App inherits Window {
         // ---- current screen
         Rectangle {
             vertical-stretch: 1;
-            if Store.page == "live": LivePage { }
-            if Store.page == "program": ProgramPage { }
-            if Store.page == "analyse": AnalysePage { }
-            if Store.page == "raw": RawPage { }
-            if Store.page == "settings": SettingsPage { }
-            if Store.page == "meter": MeterPage { }
-            if Store.page == "dummy": DummyPage { }
+            if Store.page == "live": Enter {
+                LivePage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            if Store.page == "program": Enter {
+                ProgramPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            if Store.page == "analyse": Enter {
+                AnalysePage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            if Store.page == "raw": Enter {
+                RawPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            if Store.page == "settings": Enter {
+                SettingsPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            if Store.page == "meter": Enter {
+                MeterPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+            if Store.page == "dummy": Enter {
+                DummyPage {
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
         }
     }
 
     // ---- toast
     if Store.toast != "": Rectangle {
-        y: root.height - self.height - 1.2 * Theme.rem;
+        property <float> shown: 0;
+        animate shown { duration: Theme.d-move; easing: ease-out; }
+        init => {
+            self.shown = 1;
+        }
+        opacity: self.shown;
+        y: root.height - self.height - (0.2 + self.shown) * Theme.rem;
         x: (root.width - self.width) / 2;
-        width: min(toast-text.preferred-width + 2.4 * Theme.rem, root.width - 4 * Theme.rem);
-        height: toast-text.preferred-height + 1.2 * Theme.rem;
+        width: min(toast-text.preferred-width + 2.8 * Theme.rem, root.width - 4 * Theme.rem);
+        height: toast-text.preferred-height + 1.4 * Theme.rem;
         border-radius: Theme.r-lg;
-        background: Store.toast-tone == "ng" ? Theme.ng : Store.toast-tone == "ok" ? Theme.ok : Store.toast-tone == "wait" ? #b45309 : #1f2937;
-        drop-shadow-blur: 14px;
-        drop-shadow-color: #0005;
+        background: Store.toast-tone == "ng" ? Theme.ng : Store.toast-tone == "ok" ? Theme.ok : Store.toast-tone == "wait" ? Theme.wait : Theme.ink;
+        animate background { duration: Theme.d-fast; }
         toast-text := Text {
-            x: 1.2 * Theme.rem;
-            width: parent.width - 2.4 * Theme.rem;
+            x: 1.4 * Theme.rem;
+            width: parent.width - 2.8 * Theme.rem;
             y: (parent.height - self.height) / 2;
             text: Store.toast;
             color: #ffffff;
-            font-weight: 700;
-            font-size: 0.95 * Theme.rem;
+            font-weight: 600;
+            font-size: 1.1 * Theme.rem;
             wrap: word-wrap;
             horizontal-alignment: center;
         }
     }
 
     // ---- engineer sign in
-    if Store.login-open: Scrim {
-        Rectangle {
-            width: 26 * Theme.rem;
-            height: box.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2.4;
-            background: Theme.surface;
-            border-radius: Theme.r-lg;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #0006;
-            box := VerticalLayout {
-                padding: 1.3 * Theme.rem;
-                spacing: 0.7 * Theme.rem;
-                Text {
-                    text: "Engineer sign in";
-                    font-size: 1.25 * Theme.rem;
-                    font-weight: 800;
-                    color: Theme.ink;
-                }
-                Text {
-                    text: "Program, Torque Meter, Analyse, Raw and Settings are for engineers. The Live screen stays open to everyone.";
-                    wrap: word-wrap;
-                    color: Theme.faint;
-                    font-size: 0.88 * Theme.rem;
-                }
-                pw := LineEdit {
-                    input-type: password;
-                    placeholder-text: "Password";
-                    text <=> Store.login-pw;
-                    accepted => {
-                        Store.login();
-                    }
-                }
-                if Store.login-error != "": Text {
-                    text: Store.login-error;
-                    color: Theme.ng;
-                    font-weight: 700;
-                }
-                HorizontalLayout {
-                    spacing: 0.5 * Theme.rem;
-                    alignment: end;
-                    Btn {
-                        text: "Cancel";
-                        clicked => {
-                            Store.login-open = false;
-                            Store.login-pw = "";
-                        }
-                    }
-                    Btn {
-                        text: "Sign in";
-                        kind: "primary";
-                        clicked => {
-                            Store.login();
-                        }
-                    }
+    if Store.login-open: Dialog {
+        title: "Engineer sign in";
+        DialogText {
+            text: "Live stays open to everyone. The other screens are for engineers.";
+        }
+        pw := Input {
+            password: true;
+            placeholder: "Password";
+            text <=> Store.login-pw;
+            tone: Store.login-error != "" && self.text == "" ? "ng" : "";
+            accepted => {
+                Store.login();
+            }
+        }
+        if Store.login-error != "": Text {
+            text: Store.login-error;
+            color: Theme.ng-ink;
+            font-size: Theme.t-body;
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            alignment: end;
+            Btn {
+                text: "Cancel";
+                clicked => {
+                    Store.login-open = false;
+                    Store.login-pw = "";
                 }
             }
-            property <int> fails: Store.login-fails;
-            changed fails => {
-                refocus.running = true;
-            }
-            refocus := Timer {
-                interval: 120ms;
-                running: true;
-                triggered => {
-                    pw.focus();
-                    self.running = false;
+            Btn {
+                text: "Sign in";
+                kind: "primary";
+                clicked => {
+                    Store.login();
                 }
+            }
+        }
+        property <int> fails: Store.login-fails;
+        changed fails => {
+            refocus.running = true;
+        }
+        refocus := Timer {
+            interval: 120ms;
+            running: true;
+            triggered => {
+                pw.focus();
+                self.running = false;
             }
         }
     }
 
     // ---- confirm
-    if Store.confirm-open: Scrim {
-        Rectangle {
-            width: 26 * Theme.rem;
-            height: cbox.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2.4;
-            background: Theme.surface;
-            border-radius: Theme.r-lg;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #0006;
-            cbox := VerticalLayout {
-                padding: 1.3 * Theme.rem;
-                spacing: 0.8 * Theme.rem;
-                Text {
-                    text: Store.confirm-title;
-                    font-size: 1.2 * Theme.rem;
-                    font-weight: 800;
-                    color: Theme.ink;
+    if Store.confirm-open: Dialog {
+        title: Store.confirm-title;
+        DialogText {
+            text: Store.confirm-text;
+        }
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            alignment: end;
+            Btn {
+                text: "Cancel";
+                clicked => {
+                    Store.confirm-open = false;
+                    Store.confirm-no();
                 }
-                Text {
-                    text: Store.confirm-text;
-                    wrap: word-wrap;
-                    color: Theme.subtle;
-                }
-                HorizontalLayout {
-                    spacing: 0.5 * Theme.rem;
-                    alignment: end;
-                    Btn {
-                        text: "Cancel";
-                        clicked => {
-                            Store.confirm-open = false;
-                            Store.confirm-no();
-                        }
-                    }
-                    Btn {
-                        text: Store.confirm-button;
-                        kind: "danger";
-                        clicked => {
-                            Store.confirm-yes();
-                        }
-                    }
+            }
+            Btn {
+                text: Store.confirm-button;
+                kind: "danger";
+                clicked => {
+                    Store.confirm-yes();
                 }
             }
         }
     }
 
     // ---- copy ticked programs under another BU / Model
-    if Store.copy-open: Scrim {
-        Rectangle {
-            width: 28 * Theme.rem;
-            height: kbox.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2.4;
-            background: Theme.surface;
-            border-radius: Theme.r-lg;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #0006;
-            kbox := VerticalLayout {
-                padding: 1.3 * Theme.rem;
-                spacing: 0.8 * Theme.rem;
-                Text {
-                    text: Store.copy-title;
-                    font-size: 1.2 * Theme.rem;
-                    font-weight: 800;
-                    color: Theme.ink;
+    if Store.copy-open: Dialog {
+        title: Store.copy-title;
+        panel-width: 29 * Theme.rem;
+        DialogText {
+            text: "The copies keep their stations and values. Leave a box empty to keep the original name.";
+        }
+        Field {
+            label: "New BU";
+            text <=> Store.copy-bu;
+        }
+        Field {
+            label: "New model";
+            text <=> Store.copy-model;
+        }
+        Note {
+            text: Store.copy-note;
+            tone: "ng";
+        }
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            alignment: end;
+            Btn {
+                text: "Cancel";
+                clicked => {
+                    Store.copy-open = false;
                 }
-                Text {
-                    text: "The copies keep their stations and values. Leave a box empty to keep the original name.";
-                    wrap: word-wrap;
-                    color: Theme.faint;
-                    font-size: 0.88 * Theme.rem;
-                }
-                Field {
-                    label: "NEW BU";
-                    text <=> Store.copy-bu;
-                }
-                Field {
-                    label: "NEW MODEL";
-                    text <=> Store.copy-model;
-                }
-                Note {
-                    text: Store.copy-note;
-                    tone: "ng";
-                }
-                HorizontalLayout {
-                    spacing: 0.5 * Theme.rem;
-                    alignment: end;
-                    Btn {
-                        text: "Cancel";
-                        clicked => {
-                            Store.copy-open = false;
-                        }
-                    }
-                    Btn {
-                        text: "Copy";
-                        kind: "primary";
-                        clicked => {
-                            Store.copy-do();
-                        }
-                    }
+            }
+            Btn {
+                text: "Copy";
+                kind: "primary";
+                clicked => {
+                    Store.copy-do();
                 }
             }
         }
     }
-
 }
