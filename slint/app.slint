@@ -7,7 +7,6 @@ import { Btn, Input, Field, Note, Segmented, Enter } from "widgets.slint";
 import { LivePage } from "live.slint";
 import { ProgramPage } from "program.slint";
 import { AnalysePage } from "analyse.slint";
-import { RawPage } from "raw.slint";
 import { SettingsPage } from "settings.slint";
 import { MeterPage } from "meter.slint";
 import { DummyPage } from "dummy.slint";
@@ -79,10 +78,10 @@ export component App inherits Window {
     }
 
     // the screens behind the tabs, in the order of the tabs
-    property <[string]> tab-pages: ["live", "program", "meter", "analyse", "raw", "settings"];
+    property <[string]> tab-pages: ["live", "program", "meter", "analyse", "settings"];
     pure function tab-of(p: string) -> int {
         // Dummy XML is reached from Settings
-        return p == "live" ? 0 : p == "program" ? 1 : p == "meter" ? 2 : p == "analyse" ? 3 : p == "raw" ? 4 : 5;
+        return p == "live" ? 0 : p == "program" ? 1 : p == "meter" ? 2 : p == "analyse" ? 3 : 4;
     }
 
     function go(p: string) {
@@ -149,7 +148,6 @@ export component App inherits Window {
                             { text: "Program", locked: !Store.engineer },
                             { text: "Torque Meter", locked: !Store.engineer },
                             { text: "Analyse", locked: !Store.engineer },
-                            { text: "Raw", locked: !Store.engineer },
                             { text: "Settings", locked: !Store.engineer },
                         ];
                         index: root.tab-of(Store.page);
@@ -218,12 +216,6 @@ export component App inherits Window {
             }
             if Store.page == "analyse": Enter {
                 AnalysePage {
-                    width: parent.width;
-                    height: parent.height;
-                }
-            }
-            if Store.page == "raw": Enter {
-                RawPage {
                     width: parent.width;
                     height: parent.height;
                 }

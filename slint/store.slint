@@ -94,12 +94,15 @@ export struct TreeRow {
 export struct HistRow {
     time: string,
     program: string,
-    boxes: string,
+    // 1st to 5th torque, "" where the program has fewer
+    values: [string],
     ave: string,
     unit: string,
     status: string,
     ok: bool,
     xml: string,
+    jig: string,
+    sns: string,
 }
 
 export struct LineData {
@@ -237,9 +240,15 @@ export global Store {
     in property <int> f-focus-slot;
 
     // ---- Analyse
-    in property <[string]> a-filters;
-    in-out property <int> a-filter;
-    callback a-filter-changed(int);
+    // the station search: the box, its list while open, what stands there when nothing matches
+    in-out property <string> a-text;
+    in property <bool> a-open;
+    in property <[string]> a-items;
+    in property <string> a-none;
+    callback a-search(string);
+    callback a-pick(int);
+    callback a-accept();
+    callback a-close();
     in property <[Fact]> a-stats;
     in property <[HistRow]> history;
     in property <string> a-note;
@@ -247,7 +256,9 @@ export global Store {
     callback open-data();
     callback open-xml();
 
-    // ---- Raw
+    // ---- Raw lines (a view of the Torque Meter tab)
+    in-out property <bool> m-raw;
+    callback m-view-changed();
     in property <[LineData]> raw;
     in-out property <bool> raw-paused;
     in property <string> raw-note;
@@ -270,6 +281,9 @@ export global Store {
     callback s-browse-xml();
     callback s-save();
     callback s-reload();
+    // something on the screen differs from the saved settings; the screen says when to look again
+    in property <bool> s-changed;
+    callback s-edited();
 
     // ---- sign in, confirm, toast
     in-out property <bool> login-open;
@@ -293,12 +307,12 @@ export global Store {
     in property <string> lcd-seg: "!!!!";
     in property <[ReadRow]> m-reads;
     in property <[string]> ports;
-    in property <int> m-port: -1;
-    in property <bool> m-follow;
-    in property <int> m-unit;
-    in property <int> m-dir;
-    in property <bool> m-demo;
-    in property <string> m-device;
+    in-out property <int> m-port: -1;
+    in-out property <bool> m-follow;
+    in-out property <int> m-unit;
+    in-out property <int> m-dir;
+    in-out property <bool> m-demo;
+    in-out property <string> m-device;
     in property <bool> m-running;
     in property <string> m-mode;
     in property <string> m-mode-tone;
@@ -316,6 +330,7 @@ export global Store {
     callback m-set-dir(int);
     callback m-set-demo(bool);
     callback m-set-device(string);
+    callback m-device-done();
     callback m-show-key(string);
     // ---- Dummy XML (Settings > Dummy XML): every value typed by hand
     in-out property <string> x-bu;

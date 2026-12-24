@@ -1,7 +1,7 @@
 //! Every finished cycle (OK and NG) goes into a monthly CSV in the data folder:
 //! history/history_YYYY-MM.csv. The Analyse screen and the Live trend read them back.
 
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
@@ -140,17 +140,45 @@ pub fn append(data: &Path, r: &Record) -> std::io::Result<PathBuf> {
     let dir = folder(data);
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("history_{}.csv", r.time.format("%Y-%m")));
-    let new = !path.exists();
+    // an empty file (a power cut right after it was made) still needs its header
+    let new = std::fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
     if !new {
         // a row is never lost over the header: if it cannot be brought up to date, append anyway
         let _ = upgrade_header(&path);
     }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    if !new && !ends_with_newline(&path) {
+        // half a row left by a power cut, or a file saved by an editor: this row gets its own line
+        f.write_all(b"\r\n")?;
+    }
     if new {
         // BOM so Excel opens the names right
         f.write_all(format!("\u{feff}{}\r\n", HEADER).as_bytes())?;
     }
     f.write_all(format!("{}\r\n", row(r)).as_bytes())?;
+    Ok(path)
+}
+
+fn ends_with_newline(path: &Path) -> bool {
+    let last = || -> std::io::Result<u8> {
+        let mut f = std::fs::File::open(path)?;
+        f.seek(SeekFrom::End(-1))?;
+        let mut b = [0u8];
+        f.read_exact(&mut b)?;
+        Ok(b[0])
+    };
+    last().map(|b| b == b'\n').unwrap_or(true)
+}
+
+/// Closing while the month file is still held by another program (open in Excel): the row goes into a
+/// file of its own beside it, which `load_all` reads like the others.
+pub fn append_beside(data: &Path, r: &Record) -> std::io::Result<PathBuf> {
+    let dir = folder(data);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("history_{}_more.csv", r.time.format("%Y-%m")));
+    let head = if path.exists() { String::new() } else { format!("\u{feff}{}\r\n", HEADER) };
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    f.write_all(format!("{}{}\r\n", head, row(r)).as_bytes())?;
     Ok(path)
 }
 
@@ -182,7 +210,7 @@ fn upgrade_header(path: &Path) -> std::io::Result<()> {
 }
 
 /// Returns once the bytes are on the disk itself, not only in the system's cache; the file is closed.
-fn write_synced(path: &Path, body: &[u8]) -> std::io::Result<()> {
+pub fn write_synced(path: &Path, body: &[u8]) -> std::io::Result<()> {
     let mut f = std::fs::File::create(path)?;
     f.write_all(body)?;
     f.sync_all()
@@ -204,8 +232,10 @@ pub fn load_all(data: &Path) -> Vec<Record> {
     files.sort();
     let mut out: Vec<Record> = Vec::new();
     for p in files {
-        if let Ok(text) = std::fs::read_to_string(&p) {
-            out.extend(text.lines().skip(1).filter_map(parse_row));
+        // one byte that is not UTF-8 (a file saved again by Excel) must not hide the whole month;
+        // the header has no date, so it is no row
+        if let Ok(bytes) = std::fs::read(&p) {
+            out.extend(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').lines().filter_map(parse_row));
         }
     }
     out.sort_by_key(|r| r.time);
@@ -309,6 +339,49 @@ mod tests {
         append(&dir, &rec()).unwrap();
         assert_eq!(load_all(&dir).len(), 2);
         assert!(std::fs::read_to_string(&path).unwrap().starts_with(&format!("\u{feff}{}\r\n", OLD_HEADER)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_byte_that_is_not_utf8_hides_no_month() {
+        let dir = scratch("bytes");
+        let row2 = OLD_ROW.replace("ST1", "ST2");
+        std::fs::write(folder(&dir).join("history_2026-12.csv"), [HEADER.as_bytes(), b"\r\n", b"odd \xb7 row\r\n", OLD_ROW.as_bytes(), b"\r\n", row2.as_bytes(), b"\r\n"].concat()).unwrap();
+        assert_eq!(load_all(&dir).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_row_after_a_half_written_one_is_kept() {
+        let dir = scratch("half");
+        let path = folder(&dir).join("history_2026-12.csv");
+        std::fs::write(&path, format!("\u{feff}{}\r\n{}\r\n2026-12-01 09:0", HEADER, OLD_ROW)).unwrap();
+        append(&dir, &rec()).unwrap();
+        append(&dir, &rec()).unwrap();
+        assert_eq!(load_all(&dir), vec![parse_row(OLD_ROW).unwrap(), rec(), rec()]);
+        // no empty lines between whole rows
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_month_file_gets_its_header() {
+        let dir = scratch("empty");
+        let path = folder(&dir).join("history_2026-12.csv");
+        std::fs::write(&path, "").unwrap();
+        append(&dir, &rec()).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with(&format!("\u{feff}{}\r\n", HEADER)));
+        assert_eq!(load_all(&dir), vec![rec()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rows_beside_a_busy_file_load_too() {
+        let dir = scratch("beside");
+        append(&dir, &rec()).unwrap();
+        append_beside(&dir, &rec()).unwrap();
+        append_beside(&dir, &rec()).unwrap();
+        assert_eq!(load_all(&dir), vec![rec(), rec(), rec()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
