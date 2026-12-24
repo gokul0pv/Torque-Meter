@@ -575,7 +575,7 @@ impl State {
                 dir: self.cfg.xml(),
                 unsent: self.cfg.data().join("XMLFiles_unsent"),
                 name: xmlout::station_file(p),
-                fields: xmlout::fields(p, &o, &self.cfg.device, &self.barcode),
+                fields: xmlout::fields(p, &o, &self.cfg.device, std::slice::from_ref(&self.barcode)),
             });
             xml_name = "saving".into();
         } else if !self.cfg.xml_enabled {
@@ -597,9 +597,11 @@ impl State {
             ave: o.ave,
             ok: o.ok,
             xml: xml_name,
-            barcode: self.barcode.clone(),
+            sns: vec![self.barcode.clone()],
             shift: o.shift.clone(),
             shift_date: o.shift_date.clone(),
+            jig: p.jig.clone(),
+            drivers: p.drivers,
         };
         // the part is done: its barcode is cleared and the box is ready for the next scan
         let done = std::mem::take(&mut self.barcode);
@@ -1539,6 +1541,8 @@ impl State {
             max: num(st.get_f_max()),
             low: num(st.get_f_low()),
             count: (st.get_f_count() + 1).max(0) as u32,
+            jig: String::new(),
+            drivers: 1,
         };
         let editing = if st.get_prog_sel() >= 0 { Some(st.get_prog_sel() as usize) } else { None };
         if let Err(e) = programs::validate(&p, &self.programs, editing) {
@@ -1783,7 +1787,7 @@ impl State {
         if !sn.is_empty() {
             st.set_x_sn(ss(sn));
         } else if let Some(r) = &last {
-            st.set_x_sn(ss(&r.barcode));
+            st.set_x_sn(ss(r.sns.first().map(String::as_str).unwrap_or("")));
         }
         // the readings of the cycle on screen, else of the last saved cycle
         let values: Vec<f64> = match &self.cycle.done {
@@ -1878,6 +1882,8 @@ impl State {
             max: hi,
             low,
             count,
+            jig: String::new(),
+            drivers: 1,
         };
         let o = Outcome {
             values,
@@ -1887,7 +1893,7 @@ impl State {
             shift: st.get_x_shift().trim().to_string(),
             shift_date: st.get_x_sdate().trim().to_string(),
         };
-        let fields = xmlout::fields(&p, &o, st.get_x_device().trim(), st.get_x_sn().trim());
+        let fields = xmlout::fields(&p, &o, st.get_x_device().trim(), &[st.get_x_sn().trim().to_string()]);
         let name = xmlout::station_file(&p);
         let mut dlg = rfd::FileDialog::new().set_title("Save the dummy XML").add_filter("XML", &["xml"]).set_file_name(&name);
         if self.cfg.xml().is_dir() {

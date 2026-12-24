@@ -22,12 +22,18 @@ pub fn num(v: f64) -> String {
     format!("{:.2}", v)
 }
 
-pub fn fields(p: &Program, o: &Outcome, device: &str, barcode: &str) -> Vec<(String, String)> {
+pub fn fields(p: &Program, o: &Outcome, device: &str, sns: &[String]) -> Vec<(String, String)> {
+    // all three SN elements are always there; those the station does not use stay empty
+    let sn = |i: usize| sns.get(i).filter(|_| i < p.drivers as usize).cloned().unwrap_or_default();
     let mut f: Vec<(String, String)> = vec![
         ("BU".into(), p.bu.clone()),
         ("Model".into(), p.model.clone()),
         ("Station".into(), p.station.clone()),
-        ("Screwdriver_SN".into(), barcode.into()),
+        ("Jig_Name".into(), p.jig.clone()),
+        ("No_of_Screwdriver".into(), p.drivers.to_string()),
+        ("Screwdriver_SN".into(), sn(0)),
+        ("Screwdriver_SN_2".into(), sn(1)),
+        ("Screwdriver_SN_3".into(), sn(2)),
         ("Torque_Unit".into(), p.unit.key().into()),
         ("Set_Torque".into(), num(p.set)),
         ("Hi_Torque".into(), num(p.max)),
@@ -303,12 +309,13 @@ mod tests {
 
     #[test]
     fn exact_bytes_and_append() {
-        let p = Program { bu: "CISCO".into(), model: "M-1".into(), station: "ST 2".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 3 };
+        let p = Program { bu: "CISCO".into(), model: "M-1".into(), station: "ST 2".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 3, jig: "JIG-07".into(), drivers: 1 };
         let time = chrono::Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
         let o = Outcome { values: vec![8.0, 8.2, 7.9], ave: 8.03, ok: true, time, shift: "A".into(), shift_date: "2026-12-11".into() };
-        let f = fields(&p, &o, "KTM-150", "SN0001");
+        let f = fields(&p, &o, "KTM-150", &["SN0001".to_string()]);
         let one = concat!(
-            "<LogEntry>\r\n<BU>CISCO</BU>\r\n<Model>M-1</Model>\r\n<Station>ST 2</Station>\r\n<Screwdriver_SN>SN0001</Screwdriver_SN>\r\n",
+            "<LogEntry>\r\n<BU>CISCO</BU>\r\n<Model>M-1</Model>\r\n<Station>ST 2</Station>\r\n<Jig_Name>JIG-07</Jig_Name>\r\n<No_of_Screwdriver>1</No_of_Screwdriver>\r\n",
+            "<Screwdriver_SN>SN0001</Screwdriver_SN>\r\n<Screwdriver_SN_2></Screwdriver_SN_2>\r\n<Screwdriver_SN_3></Screwdriver_SN_3>\r\n",
             "<Torque_Unit>lbf.in</Torque_Unit>\r\n<Set_Torque>8.00</Set_Torque>\r\n<Hi_Torque>9.00</Hi_Torque>\r\n",
             "<Low_Torque>7.00</Low_Torque>\r\n<No_of_Count>3/3</No_of_Count>\r\n",
             "<Torque_1st>8.00</Torque_1st>\r\n<Torque_2nd>8.20</Torque_2nd>\r\n<Torque_3rd>7.90</Torque_3rd>\r\n",
@@ -340,6 +347,23 @@ mod tests {
         save_document(&d, &f).unwrap();
         assert_eq!(std::fs::read_to_string(&d).unwrap(), document(&f));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_two_and_three_screwdrivers() {
+        let time = chrono::Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
+        let o = Outcome { values: vec![8.0], ave: 8.0, ok: true, time, shift: "A".into(), shift_date: "2026-12-11".into() };
+        let sns: Vec<String> = vec!["A&1".into(), "B2".into(), "C3".into()];
+        let tail = |a: &str, b: &str, c: &str, n: u32| format!(
+            "<Station>ST1</Station>\r\n<Jig_Name>J&lt;1&gt;</Jig_Name>\r\n<No_of_Screwdriver>{n}</No_of_Screwdriver>\r\n<Screwdriver_SN>{a}</Screwdriver_SN>\r\n<Screwdriver_SN_2>{b}</Screwdriver_SN_2>\r\n<Screwdriver_SN_3>{c}</Screwdriver_SN_3>\r\n<Torque_Unit>");
+        for (n, want) in [(1, tail("A&amp;1", "", "", 1)), (2, tail("A&amp;1", "B2", "", 2)), (3, tail("A&amp;1", "B2", "C3", 3))] {
+            let p = Program { bu: "B".into(), model: "M".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 1, jig: "J<1>".into(), drivers: n };
+            // as many SNs as screwdrivers, and more than that: only the station's own are written
+            for given in [&sns[..n as usize], &sns[..]] {
+                let text = document(&fields(&p, &o, "KTM-150", given));
+                assert!(text.contains(&want), "{}", text);
+            }
+        }
     }
 
     #[test]

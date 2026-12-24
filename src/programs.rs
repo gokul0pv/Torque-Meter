@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::units::Unit;
 
 pub const MAX_COUNT: u32 = 5;
+pub const MAX_DRIVERS: u32 = 3;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Program {
@@ -19,6 +20,10 @@ pub struct Program {
     pub max: f64,
     pub low: f64,
     pub count: u32,
+    /// the jig used at this station (may be empty)
+    pub jig: String,
+    /// how many screwdrivers the station uses, 1 to MAX_DRIVERS
+    pub drivers: u32,
 }
 
 impl Program {
@@ -36,6 +41,7 @@ impl Program {
         json!({
             "bu": self.bu, "model": self.model, "station": self.station,
             "unit": self.unit.key(), "set": self.set, "max": self.max, "low": self.low, "count": self.count,
+            "jig": self.jig, "drivers": self.drivers,
         })
     }
 
@@ -51,6 +57,8 @@ impl Program {
             max: n("max")?,
             low: n("low")?,
             count: n("count")? as u32,
+            jig: s("jig"),
+            drivers: n("drivers").map(|d| d as u32).unwrap_or(1),
         };
         Some(p)
     }
@@ -70,6 +78,12 @@ pub fn validate(p: &Program, all: &[Program], editing: Option<usize>) -> Result<
             return Err(format!("{} is longer than 150 characters", name));
         }
     }
+    if p.jig.chars().any(|c| c.is_control()) {
+        return Err("Jig name has characters that cannot be used".into());
+    }
+    if p.jig.trim().chars().count() > 150 {
+        return Err("Jig name is longer than 150 characters".into());
+    }
     for (name, v) in [("Set torque", p.set), ("Hi torque", p.max), ("Low torque", p.low)] {
         if !v.is_finite() || v <= 0.0 {
             return Err(format!("{} must be a number above 0", name));
@@ -83,6 +97,9 @@ pub fn validate(p: &Program, all: &[Program], editing: Option<usize>) -> Result<
     }
     if p.count < 1 || p.count > MAX_COUNT {
         return Err(format!("No. of count must be 1 to {}", MAX_COUNT));
+    }
+    if p.drivers < 1 || p.drivers > MAX_DRIVERS {
+        return Err(format!("No. of screwdriver must be 1 to {}", MAX_DRIVERS));
     }
     if let Some(i) = all.iter().enumerate().position(|(i, o)| Some(i) != editing && o.same_key(p)) {
         return Err(format!("{} already exists (row {})", p.title(), i + 1));
@@ -155,7 +172,7 @@ mod tests {
     use super::*;
 
     pub fn sample() -> Program {
-        Program { bu: "CISCO".into(), model: "M1".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 5 }
+        Program { bu: "CISCO".into(), model: "M1".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 5, jig: String::new(), drivers: 1 }
     }
 
     #[test]
@@ -174,6 +191,40 @@ mod tests {
     }
 
     #[test]
+    fn jig_and_screwdriver_rules() {
+        let p = sample();
+        for d in 1..=3 {
+            assert!(validate(&Program { drivers: d, ..p.clone() }, &[], None).is_ok());
+        }
+        for d in [0, 4] {
+            assert_eq!(validate(&Program { drivers: d, ..p.clone() }, &[], None).unwrap_err(), "No. of screwdriver must be 1 to 3");
+        }
+        let jig = |j: &str| validate(&Program { jig: j.into(), ..p.clone() }, &[], None);
+        assert!(jig("").is_ok());
+        assert!(jig("JIG/07 \\ A:B \"x\" <1>|?*").is_ok());
+        assert!(jig(&"j".repeat(150)).is_ok());
+        assert_eq!(jig(&"j".repeat(151)).unwrap_err(), "Jig name is longer than 150 characters");
+        assert_eq!(jig("a\tb").unwrap_err(), "Jig name has characters that cannot be used");
+    }
+
+    #[test]
+    fn json_with_and_without_jig_and_drivers() {
+        let old = json!({"bu": "B", "model": "M", "station": "S", "unit": "lbf.in", "set": 8.0, "max": 9.0, "low": 7.0, "count": 5});
+        let p = Program::from_json(&old).unwrap();
+        assert_eq!((p.jig.as_str(), p.drivers), ("", 1));
+        let mut new = old.clone();
+        new["jig"] = json!(" JIG-07 ");
+        new["drivers"] = json!(3);
+        let p = Program::from_json(&new).unwrap();
+        assert_eq!((p.jig.as_str(), p.drivers), ("JIG-07", 3));
+        assert_eq!(Program::from_json(&p.to_json()).unwrap(), p);
+        new["drivers"] = json!("2");
+        assert_eq!(Program::from_json(&new).unwrap().drivers, 2);
+        new["drivers"] = json!("two");
+        assert_eq!(Program::from_json(&new).unwrap().drivers, 1);
+    }
+
+    #[test]
     fn searching() {
         let p = sample();
         assert!(matches(&p, ""));
@@ -186,7 +237,7 @@ mod tests {
     #[test]
     fn save_and_load() {
         let dir = std::env::temp_dir().join(format!("ktm_prog_{}", std::process::id()));
-        let list = vec![sample(), Program { station: "ST2".into(), count: 3, ..sample() }];
+        let list = vec![sample(), Program { station: "ST2".into(), count: 3, jig: "JIG-2".into(), drivers: 3, ..sample() }];
         save(&dir, &list).unwrap();
         assert_eq!(load(&dir).unwrap(), list);
         let _ = std::fs::remove_dir_all(&dir);

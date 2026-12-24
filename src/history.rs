@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
+use crate::programs::MAX_DRIVERS;
 use crate::units::Unit;
 
-pub const HEADER: &str = "Date_Time,BU,Model,Station,Unit,Set,Hi,Low,Count,1st_Torque,2nd_Torque,3rd_Torque,4th_Torque,5th_Torque,Average_Torque,Status,XML,Screwdriver_SN,Shift,Shift_Date";
+pub const HEADER: &str = "Date_Time,BU,Model,Station,Unit,Set,Hi,Low,Count,1st_Torque,2nd_Torque,3rd_Torque,4th_Torque,5th_Torque,Average_Torque,Status,XML,Screwdriver_SN,Shift,Shift_Date,Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3";
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Record {
@@ -25,10 +26,13 @@ pub struct Record {
     pub ave: f64,
     pub ok: bool,
     pub xml: String,
-    /// the screwdriver's serial number typed on Live
-    pub barcode: String,
+    /// the screwdrivers' serial numbers typed on Live, one for each screwdriver
+    pub sns: Vec<String>,
     pub shift: String,
     pub shift_date: String,
+    pub jig: String,
+    /// how many screwdrivers the station used, 1 to 3
+    pub drivers: u32,
 }
 
 impl Record {
@@ -83,9 +87,14 @@ pub fn row(r: &Record) -> String {
     f.push(format!("{:.2}", r.ave));
     f.push(if r.ok { "OK".into() } else { "NG".into() });
     f.push(csv_field(&r.xml));
-    f.push(csv_field(&r.barcode));
+    let sn = |i: usize| csv_field(r.sns.get(i).map(String::as_str).unwrap_or(""));
+    f.push(sn(0));
     f.push(csv_field(&r.shift));
     f.push(csv_field(&r.shift_date));
+    f.push(csv_field(&r.jig));
+    f.push(r.drivers.to_string());
+    f.push(sn(1));
+    f.push(sn(2));
     f.join(",")
 }
 
@@ -98,6 +107,9 @@ pub fn parse_row(line: &str) -> Option<Record> {
     let time = Local.from_local_datetime(&naive).earliest()?;
     let n = |i: usize| f[i].trim().parse::<f64>().ok();
     let values = (9..14).filter_map(n).collect();
+    let text = |i: usize| f.get(i).cloned().unwrap_or_default();
+    let drivers = f.get(21).and_then(|d| d.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, MAX_DRIVERS);
+    let sns = [17, 22, 23].iter().take(drivers as usize).map(|&i| text(i)).collect();
     Some(Record {
         time,
         bu: f[1].clone(),
@@ -111,10 +123,12 @@ pub fn parse_row(line: &str) -> Option<Record> {
         values,
         ave: n(14)?,
         ok: f[15].trim().eq_ignore_ascii_case("OK"),
-        xml: f.get(16).cloned().unwrap_or_default(),
-        barcode: f.get(17).cloned().unwrap_or_default(),
-        shift: f.get(18).cloned().unwrap_or_default(),
-        shift_date: f.get(19).cloned().unwrap_or_default(),
+        xml: text(16),
+        sns,
+        shift: text(18),
+        shift_date: text(19),
+        jig: text(20),
+        drivers,
     })
 }
 
@@ -127,6 +141,10 @@ pub fn append(data: &Path, r: &Record) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("history_{}.csv", r.time.format("%Y-%m")));
     let new = !path.exists();
+    if !new {
+        // a row is never lost over the header: if it cannot be brought up to date, append anyway
+        let _ = upgrade_header(&path);
+    }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
     if new {
         // BOM so Excel opens the names right
@@ -134,6 +152,36 @@ pub fn append(data: &Path, r: &Record) -> std::io::Result<PathBuf> {
     }
     f.write_all(format!("{}\r\n", row(r)).as_bytes())?;
     Ok(path)
+}
+
+/// A month file started by an older version has fewer column names. Only its first line is
+/// rewritten (to .tmp, then renamed); the BOM, the line end and every row stay byte for byte.
+fn upgrade_header(path: &Path) -> std::io::Result<()> {
+    let old = std::fs::read(path)?;
+    let end = old.iter().position(|&b| b == b'\n').map(|i| i + 1).unwrap_or(old.len());
+    let (first, rows) = old.split_at(end);
+    let bom: &[u8] = if first.starts_with(b"\xef\xbb\xbf") { b"\xef\xbb\xbf" } else { b"" };
+    let name_end = first.iter().rposition(|&b| b != b'\r' && b != b'\n').map(|i| i + 1).unwrap_or(0);
+    let names = &first[bom.len().min(name_end)..name_end];
+    if names.is_empty() || names == HEADER.as_bytes() || !HEADER.as_bytes().starts_with(names) {
+        return Ok(());
+    }
+    let line_end = if name_end < first.len() { &first[name_end..] } else { b"\r\n" };
+    let tmp = path.with_extension("csv.tmp");
+    let body = [bom, HEADER.as_bytes(), line_end, rows].concat();
+    let done = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// The last `n` records of one station (`key` as in `Record::key`), oldest first. `all` is oldest first.
+#[allow(dead_code)]
+pub fn last_of<'a>(all: &'a [Record], key: &str, n: usize) -> Vec<&'a Record> {
+    let mut out: Vec<&Record> = all.iter().rev().filter(|r| r.key() == key).take(n).collect();
+    out.reverse();
+    out
 }
 
 /// All records in the data folder, oldest first.
@@ -166,13 +214,111 @@ pub fn export(path: &Path, rows: &[&Record]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    const OLD_HEADER: &str = "Date_Time,BU,Model,Station,Unit,Set,Hi,Low,Count,1st_Torque,2nd_Torque,3rd_Torque,4th_Torque,5th_Torque,Average_Torque,Status,XML,Screwdriver_SN,Shift,Shift_Date";
+    const OLD_ROW: &str = "2026-12-01 08:00:00,CISCO,M1,ST1,lbf.in,8.00,9.00,7.00,3,8.00,8.20,7.90,,,8.03,OK,a.xml,SN0001,A,2026-12-01";
+
+    fn rec() -> Record {
+        let time = Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
+        Record {
+            time, bu: "CISCO".into(), model: "M,1".into(), station: "ST\"1".into(), unit: Unit::LbfIn,
+            set: 8.0, max: 9.0, low: 7.0, count: 3, values: vec![8.0, 8.2, 7.9], ave: 8.03, ok: true, xml: "a.xml".into(), sns: vec!["SN,1".into()], shift: "A".into(), shift_date: "2026-12-11".into(),
+            jig: String::new(), drivers: 1,
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ktm_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(folder(&dir)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn old_header_is_the_start_of_the_new_one() {
+        assert_eq!(HEADER, format!("{},Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3", OLD_HEADER));
+    }
+
+    #[test]
+    fn jig_and_screwdrivers_round_trip() {
+        for (drivers, sns) in [(1, vec!["A"]), (2, vec!["A", "B,2"]), (3, vec!["A", "B", "C\"3"])] {
+            let r = Record { jig: "JIG,7".into(), drivers, sns: sns.iter().map(|s| s.to_string()).collect(), ..rec() };
+            assert_eq!(split_csv(&row(&r)).len(), 24);
+            assert_eq!(parse_row(&row(&r)).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn old_rows_still_load() {
+        let r = parse_row(OLD_ROW).unwrap();
+        assert_eq!((r.jig.as_str(), r.drivers, r.sns.clone()), ("", 1, vec!["SN0001".to_string()]));
+        // the oldest rows stopped at Status
+        let short = OLD_ROW.split(',').take(16).collect::<Vec<_>>().join(",");
+        let r = parse_row(&short).unwrap();
+        assert_eq!((r.drivers, r.sns), (1, vec![String::new()]));
+        // a count of screwdrivers outside 1 to 3 is brought inside
+        assert_eq!(parse_row(&format!("{},J,0,,", OLD_ROW)).unwrap().drivers, 1);
+        let r = parse_row(&format!("{},J,9,B,C", OLD_ROW)).unwrap();
+        assert_eq!((r.drivers, r.sns.len()), (3, 3));
+    }
+
+    #[test]
+    fn older_header_is_brought_up_to_date() {
+        let dir = scratch("head");
+        let path = folder(&dir).join("history_2026-12.csv");
+        // the second row is not UTF-8 (a file saved again by Excel): its bytes must survive too
+        let rows = [OLD_ROW.as_bytes(), b"\r\n", b"odd \xff row\n"].concat();
+        std::fs::write(&path, [b"\xef\xbb\xbf", OLD_HEADER.as_bytes(), b"\r\n", &rows].concat()).unwrap();
+        let r = Record { jig: "J1".into(), drivers: 2, sns: vec!["A".into(), "B".into()], ..rec() };
+        append(&dir, &r).unwrap();
+        append(&dir, &r).unwrap();
+        let line = format!("{}\r\n", row(&r));
+        let want = [b"\xef\xbb\xbf", HEADER.as_bytes(), b"\r\n", &rows, line.as_bytes(), line.as_bytes()].concat();
+        assert_eq!(std::fs::read(&path).unwrap(), want);
+        assert!(!path.with_extension("csv.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_and_new_rows_load_together() {
+        let dir = scratch("mixed");
+        std::fs::write(folder(&dir).join("history_2026-12.csv"), format!("\u{feff}{}\r\n{}\r\n", OLD_HEADER, OLD_ROW)).unwrap();
+        let r = Record { jig: "J1".into(), ..rec() };
+        append(&dir, &r).unwrap();
+        assert_eq!(load_all(&dir), vec![parse_row(OLD_ROW).unwrap(), r]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn row_is_appended_when_the_header_cannot_be_rewritten() {
+        let dir = scratch("stuck");
+        let path = folder(&dir).join("history_2026-12.csv");
+        std::fs::write(&path, format!("\u{feff}{}\r\n{}\r\n", OLD_HEADER, OLD_ROW)).unwrap();
+        // a folder where the .tmp file should go
+        std::fs::create_dir(path.with_extension("csv.tmp")).unwrap();
+        append(&dir, &rec()).unwrap();
+        assert_eq!(load_all(&dir).len(), 2);
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with(&format!("\u{feff}{}\r\n", OLD_HEADER)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_thirty_of_one_station() {
+        let mut all = Vec::new();
+        for i in 0..31 {
+            all.push(Record { station: "ST1".into(), xml: format!("one-{}", i), ..rec() });
+            all.push(Record { station: "ST2".into(), xml: format!("two-{}", i), ..rec() });
+        }
+        let key = all[0].key();
+        let got: Vec<&str> = last_of(&all, &key, 30).iter().map(|r| r.xml.as_str()).collect();
+        let want: Vec<String> = (1..31).map(|i| format!("one-{}", i)).collect();
+        assert_eq!(got, want);
+        assert_eq!(last_of(&all, &key, 100).len(), 31);
+        assert!(last_of(&all, "CISCO · M,1 · none", 30).is_empty());
+    }
+
     #[test]
     fn round_trip() {
-        let time = Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
-        let r = Record {
-            time, bu: "CISCO".into(), model: "M,1".into(), station: "ST\"1".into(), unit: Unit::LbfIn,
-            set: 8.0, max: 9.0, low: 7.0, count: 3, values: vec![8.0, 8.2, 7.9], ave: 8.03, ok: true, xml: "a.xml".into(), barcode: "SN,1".into(), shift: "A".into(), shift_date: "2026-12-11".into(),
-        };
+        let r = rec();
         assert_eq!(parse_row(&row(&r)).unwrap(), r);
         let dir = std::env::temp_dir().join(format!("ktm_hist_{}", std::process::id()));
         append(&dir, &r).unwrap();
