@@ -17,10 +17,10 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, Vec
 use crate::charts::{self, Limits, Scene};
 use crate::config::{Direction, Settings};
 use crate::cycle::{judge, mean2, round2, Cycle, Outcome};
-use crate::forms::{self, ProgForm};
 use crate::frame;
 use crate::history::{self, Record};
 use crate::meter::{self, Event, Link, LinkConfig, PortInfo, Tone};
+use crate::prog_forms::{self, ProgForm};
 use crate::programs::{self, Program};
 use crate::shift;
 use crate::sn::{self, Entry, Problem};
@@ -200,7 +200,7 @@ pub struct State {
     tree_filter: String,
     tree_nodes: Vec<Node>,
     /// what the Program and Dummy XML forms remember
-    forms: forms::Memo,
+    prog_memo: prog_forms::Memo,
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -1743,7 +1743,7 @@ impl State {
         st.set_f_count(f.count);
         st.set_f_drivers(f.drivers);
         self.prog_hits(-1);
-        self.forms.filled(f);
+        self.prog_memo.filled(f);
         self.prog_note("", "");
     }
 
@@ -1759,7 +1759,7 @@ impl State {
     /// Asks before something typed on the form is thrown away. True: the question is open.
     fn prog_discard_ask(&mut self, to: Option<usize>) -> bool {
         let Some(ui) = self.ui() else { return false };
-        if !self.forms.typed(&self.prog_form()) {
+        if !self.prog_memo.typed(&self.prog_form()) {
             return false;
         }
         let st = ui.global::<Store>();
@@ -1822,8 +1822,8 @@ impl State {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         let hits = match level {
-            0 => forms::suggest_bu(&self.programs, &st.get_f_bu()),
-            1 => forms::suggest_model(&self.programs, &st.get_f_bu(), &st.get_f_model()),
+            0 => prog_forms::suggest_bu(&self.programs, &st.get_f_bu()),
+            1 => prog_forms::suggest_model(&self.programs, &st.get_f_bu(), &st.get_f_model()),
             _ => Vec::new(),
         };
         st.set_f_hit(-1);
@@ -1839,9 +1839,9 @@ impl State {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         if slot == 3 {
-            self.forms.jig_by_hand = true;
+            self.prog_memo.jig_by_hand = true;
         } else if st.get_prog_sel() < 0 {
-            if let Some((jig, from)) = self.forms.jig_for(&self.prog_form(), &self.programs) {
+            if let Some((jig, from)) = self.prog_memo.jig_for(&self.prog_form(), &self.programs) {
                 st.set_f_jig(ss(jig));
                 match from {
                     Some(t) => self.prog_note(&format!("Jig name taken from {} · change it if this station has another", t), "info"),
@@ -1857,7 +1857,7 @@ impl State {
         let st = ui.global::<Store>();
         self.prog_hits(-1);
         let f = self.prog_form();
-        let num = |s: &str| forms::number(s).unwrap_or(f64::NAN);
+        let num = |s: &str| prog_forms::number(s).unwrap_or(f64::NAN);
         let p = Program {
             bu: f.bu.trim().to_string(),
             model: f.model.trim().to_string(),
@@ -1921,7 +1921,7 @@ impl State {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         if let Ok(i) = usize::try_from(st.get_prog_sel()) {
-            match forms::index_after(i, gone) {
+            match prog_forms::index_after(i, gone) {
                 Some(n) => st.set_prog_sel(n as i32),
                 None => self.prog_new(),
             }
@@ -1968,7 +1968,7 @@ impl State {
                     return;
                 }
                 self.programs = list;
-                self.ticked = self.ticked.iter().filter_map(|t| forms::index_after(*t, &[i])).collect();
+                self.ticked = self.ticked.iter().filter_map(|t| prog_forms::index_after(*t, &[i])).collect();
                 self.prog_after_delete(&[i]);
                 self.show_programs();
                 self.prog_note(&format!("Deleted · {}", gone.title()), "ok");
@@ -2175,7 +2175,7 @@ impl State {
         for hand in [Store::set_x_hand_ave, Store::set_x_hand_status, Store::set_x_hand_shift, Store::set_x_hand_sdate] {
             hand(&st, false);
         }
-        self.forms.dummy_filled = true;
+        self.prog_memo.dummy_filled = true;
         self.x_calc();
         if self.program().is_some() {
             self.x_note("Filled from Live · change any value, then Generate XML", "info");
@@ -2191,7 +2191,7 @@ impl State {
         let count = (st.get_x_count() + 1).clamp(1, 5) as usize;
         let values = [st.get_x_v1(), st.get_x_v2(), st.get_x_v3(), st.get_x_v4(), st.get_x_v5()].map(String::from);
         let ave = st.get_x_ave();
-        let out = forms::dummy(&forms::DummyIn {
+        let out = prog_forms::dummy(&prog_forms::DummyIn {
             values: &values[..count],
             low: &st.get_x_low(),
             hi: &st.get_x_hi(),
@@ -2212,7 +2212,7 @@ impl State {
     fn x_generate_to(&mut self, to: Option<PathBuf>) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        let num = |s: SharedString| forms::number(&s);
+        let num = |s: SharedString| prog_forms::number(&s);
         let station = st.get_x_station().trim().to_string();
         if station.is_empty() {
             self.x_note("Type a station: it is also the file name", "ng");
@@ -2486,7 +2486,7 @@ impl State {
             }
             "program" => self.show_programs(),
             "dummy" => {
-                if !self.forms.dummy_filled {
+                if !self.prog_memo.dummy_filled {
                     self.x_fill();
                 }
             }
@@ -2678,7 +2678,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         collapsed: HashSet::new(),
         tree_filter: String::new(),
         tree_nodes: Vec::new(),
-        forms: forms::Memo::default(),
+        prog_memo: prog_forms::Memo::default(),
     };
     let shared: Shared = Rc::new(RefCell::new(state));
     shared.borrow().xml_retry();

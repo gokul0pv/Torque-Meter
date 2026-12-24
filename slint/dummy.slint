@@ -5,7 +5,87 @@
 import { Theme } from "theme.slint";
 import { Store } from "store.slint";
 import { Enter, Card, Btn, Input, Combo, Label, Note } from "widgets.slint";
-import { Choice, Stack } from "program.slint";
+import { Stack } from "program.slint";
+
+// A few choices side by side, one click each. With the cursor on it: arrow keys, or the first
+// character of a choice; Enter goes on.
+component Choice inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> index;
+    callback picked(int);
+    callback accepted();
+    function pick(i: int) {
+        if i >= 0 && i < root.items.length {
+            root.index = i;
+            root.picked(i);
+        }
+    }
+    height: Theme.control;
+    horizontal-stretch: 1;
+    min-width: root.items.length * 1.9 * Theme.rem;
+    border-radius: Theme.r-md;
+    background: Theme.inner;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? Theme.accent : Theme.line;
+    animate border-color { duration: Theme.d-fast; }
+    forward-focus: fs;
+    accessible-role: radio-group;
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.LeftArrow || e.text == Key.UpArrow {
+                root.pick(root.index - 1);
+                return accept;
+            }
+            if e.text == Key.RightArrow || e.text == Key.DownArrow {
+                root.pick(root.index + 1);
+                return accept;
+            }
+            if e.text == Key.Return {
+                root.accepted();
+                return accept;
+            }
+            if e.text.is-float() && e.text.to-float() >= 1 && e.text.to-float() <= root.items.length {
+                root.pick(e.text.to-float() - 1);
+                return accept;
+            }
+            reject
+        }
+    }
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for item[i] in root.items: Rectangle {
+            property <bool> on: i == root.index;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            border-radius: Theme.r-sm;
+            background: self.on ? Theme.accent : ta.has-hover ? Theme.inner-hover : Theme.inner-hover.with-alpha(0);
+            animate background { duration: Theme.d-fast; }
+            accessible-role: radio-button;
+            accessible-label: item;
+            accessible-checked: self.on;
+            accessible-action-default => {
+                root.pick(i);
+            }
+            Text {
+                text: item;
+                color: parent.on ? #ffffff : Theme.ink;
+                font-size: Theme.t-body;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    fs.focus();
+                    root.pick(i);
+                }
+            }
+        }
+    }
+}
 
 // the label over a value the app works out; once changed by hand it can be handed back
 component AutoLabel inherits HorizontalLayout {
@@ -94,10 +174,10 @@ component Num inherits Stack {
 component Few inherits Stack {
     in property <[string]> items;
     in-out property <int> index;
-    Choice {
-        items: root.items;
+    Combo {
+        model: root.items;
         index <=> root.index;
-        picked(i) => {
+        selected(i) => {
             Store.x-calc();
         }
     }
@@ -232,7 +312,7 @@ export component DummyPage inherits Rectangle {
                 }
                 Column {
                     title: "Screwdrivers and meter";
-                    Few { label: "Screwdrivers"; items: ["1", "2", "3"]; index <=> Store.x-drivers; }
+                    Few { label: "No. of screwdriver"; items: ["1", "2", "3"]; index <=> Store.x-drivers; }
                     Words { label: Store.x-drivers == 0 ? "Screwdriver SN" : "Screwdriver 1 SN"; text <=> Store.x-sn-1; }
                     if Store.x-drivers >= 1: Words { label: "Screwdriver 2 SN"; text <=> Store.x-sn-2; }
                     if Store.x-drivers >= 2: Words { label: "Screwdriver 3 SN"; text <=> Store.x-sn-3; }
