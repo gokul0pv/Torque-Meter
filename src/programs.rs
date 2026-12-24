@@ -37,6 +37,12 @@ impl Program {
         format!("{} · {} · {}", self.bu, self.model, self.station)
     }
 
+    /// The number of screwdrivers to work with: always 1 to MAX_DRIVERS, whatever a programs.json
+    /// edited by hand holds, so the SN interlock always has a box to check.
+    pub fn screwdrivers(&self) -> u32 {
+        self.drivers.clamp(1, MAX_DRIVERS)
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "bu": self.bu, "model": self.model, "station": self.station,
@@ -222,6 +228,13 @@ mod tests {
         assert_eq!(Program::from_json(&new).unwrap().drivers, 2);
         new["drivers"] = json!("two");
         assert_eq!(Program::from_json(&new).unwrap().drivers, 1);
+    }
+
+    #[test]
+    fn screwdrivers_stay_1_to_3() {
+        for (typed, used) in [(0, 1), (1, 1), (2, 2), (3, 3), (9, 3)] {
+            assert_eq!(Program { drivers: typed, ..sample() }.screwdrivers(), used);
+        }
     }
 
     #[test]

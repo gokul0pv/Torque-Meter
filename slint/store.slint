@@ -87,6 +87,8 @@ export struct TreeRow {
     hi: string,
     low: string,
     count: string,
+    jig: string,
+    drivers: string,
 }
 
 export struct HistRow {
@@ -124,11 +126,21 @@ export global Store {
     in property <string> version;
 
     // ---- Live
-    // barcode (scan first) and the three searchable pickers
-    in-out property <string> barcode-text;
-    in property <string> barcode;
-    in property <int> barcode-focus;
-    callback barcode-entered(string);
+    // the station's 1 to 3 screwdriver SN boxes: what each shows, whether that SN is taken, and
+    // which box gets the cursor (sn-focus counts up each time)
+    in property <int> sn-count: 1;
+    in-out property <string> sn-text-1;
+    in-out property <string> sn-text-2;
+    in-out property <string> sn-text-3;
+    in property <bool> sn-taken-1;
+    in property <bool> sn-taken-2;
+    in property <bool> sn-taken-3;
+    in property <int> sn-focus;
+    in property <int> sn-focus-slot;
+    callback sn-entered(int, string);
+    // the station's jig (read only) and the three searchable pickers
+    in property <string> jig-text;
+    in property <bool> jig-set;
     in-out property <string> bu-text;
     in-out property <string> model-text;
     in-out property <string> station-text;
@@ -194,6 +206,9 @@ export global Store {
     in-out property <string> f-low;
     in-out property <int> f-unit;
     in-out property <int> f-count: 4;
+    in-out property <string> f-jig;
+    // 0 is one screwdriver
+    in-out property <int> f-drivers: 0;
     in property <[string]> units;
     in property <string> prog-note;
     in property <string> prog-note-tone;
@@ -285,7 +300,12 @@ export global Store {
     in-out property <string> x-bu;
     in-out property <string> x-model;
     in-out property <string> x-station;
-    in-out property <string> x-sn;
+    in-out property <string> x-jig;
+    // 0 is one screwdriver
+    in-out property <int> x-drivers: 0;
+    in-out property <string> x-sn-1;
+    in-out property <string> x-sn-2;
+    in-out property <string> x-sn-3;
     in-out property <int> x-unit;
     in-out property <string> x-set;
     in-out property <string> x-hi;

@@ -1,27 +1,9 @@
-// Dummy XML (Settings > Dummy XML, engineer): every value of one cycle typed by hand — names, SN,
+// Dummy XML (Settings > Dummy XML, engineer): every value of one cycle typed by hand — names, jig, SNs,
 // limits, the five torques, average, status, shift, date and time — then saved where you choose.
 
-import { ComboBox, LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store } from "store.slint";
-import { Card, Btn, Label, Note } from "widgets.slint";
-
-// a labelled box that can shrink (three side by side at the smallest window)
-component XField inherits VerticalLayout {
-    in property <string> label;
-    in-out property <string> text;
-    spacing: 0.25 * Theme.rem;
-    horizontal-stretch: 1;
-    min-width: 3 * Theme.rem;
-    Label {
-        text: root.label;
-        overflow: elide;
-    }
-    LineEdit {
-        min-width: 3 * Theme.rem;
-        text <=> root.text;
-    }
-}
+import { Card, Btn, Note, XField, XCombo } from "widgets.slint";
 
 export component DummyPage inherits Rectangle {
     VerticalLayout {
@@ -58,16 +40,17 @@ export component DummyPage inherits Rectangle {
                 XField { label: "BU"; text <=> Store.x-bu; }
                 XField { label: "MODEL"; text <=> Store.x-model; }
                 XField { label: "STATION · also the file name"; text <=> Store.x-station; }
-                XField { label: "SCREWDRIVER SN"; text <=> Store.x-sn; }
-                VerticalLayout {
-                    spacing: 0.25 * Theme.rem;
-                    Label {
-                        text: "TORQUE UNIT";
-                    }
-                    ComboBox {
-                        model: Store.units;
-                        current-index <=> Store.x-unit;
-                    }
+                XField { label: "JIG NAME"; text <=> Store.x-jig; }
+                HorizontalLayout {
+                    spacing: 0.5 * Theme.rem;
+                    XCombo { label: "TORQUE UNIT"; model: Store.units; index <=> Store.x-unit; }
+                    XCombo { label: "NO. OF SCREWDRIVER"; model: ["1", "2", "3"]; index <=> Store.x-drivers; }
+                }
+                HorizontalLayout {
+                    spacing: 0.5 * Theme.rem;
+                    XField { label: Store.x-drivers == 0 ? "SCREWDRIVER SN" : "SN 1"; text <=> Store.x-sn-1; }
+                    if Store.x-drivers >= 1: XField { label: "SN 2"; text <=> Store.x-sn-2; }
+                    if Store.x-drivers >= 2: XField { label: "SN 3"; text <=> Store.x-sn-3; }
                 }
                 HorizontalLayout {
                     spacing: 0.5 * Theme.rem;
@@ -85,16 +68,7 @@ export component DummyPage inherits Rectangle {
                 horizontal-stretch: 1;
                 preferred-width: 0px;
                 min-width: 14 * Theme.rem;
-                VerticalLayout {
-                    spacing: 0.25 * Theme.rem;
-                    Label {
-                        text: "NO. OF COUNT";
-                    }
-                    ComboBox {
-                        model: ["1", "2", "3", "4", "5"];
-                        current-index <=> Store.x-count;
-                    }
-                }
+                XCombo { label: "NO. OF COUNT"; model: ["1", "2", "3", "4", "5"]; index <=> Store.x-count; }
                 HorizontalLayout {
                     spacing: 0.5 * Theme.rem;
                     XField { label: "1ST"; text <=> Store.x-v1; }
@@ -142,7 +116,7 @@ export component DummyPage inherits Rectangle {
                 }
                 XField { label: "DEVICE"; text <=> Store.x-device; }
                 Btn {
-                    text: "Fill from Live (program, SN, now)";
+                    text: "Fill from Live (program, SNs, now)";
                     clicked => {
                         Store.x-fill();
                     }

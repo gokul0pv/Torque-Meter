@@ -145,6 +145,42 @@ export component Field inherits VerticalLayout {
     }
 }
 
+// a labelled box that can shrink (three side by side at the smallest window)
+export component XField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    spacing: 0.25 * Theme.rem;
+    horizontal-stretch: 1;
+    min-width: 3 * Theme.rem;
+    Label {
+        text: root.label;
+        overflow: elide;
+    }
+    LineEdit {
+        min-width: 3 * Theme.rem;
+        text <=> root.text;
+    }
+}
+
+// a labelled drop-down that can shrink
+export component XCombo inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> model;
+    in-out property <int> index;
+    spacing: 0.25 * Theme.rem;
+    horizontal-stretch: 1;
+    min-width: 3 * Theme.rem;
+    Label {
+        text: root.label;
+        overflow: elide;
+    }
+    ComboBox {
+        min-width: 3 * Theme.rem;
+        model: root.model;
+        current-index <=> root.index;
+    }
+}
+
 export component Pick inherits VerticalLayout {
     in property <string> label;
     in property <[string]> model;

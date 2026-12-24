@@ -1,10 +1,10 @@
 // Program (engineer): BU > Model > Station tree with search and tick boxes (tick a parent for all
 // its children) to delete, copy, export or import many programs at once; the form edits one.
 
-import { ListView, ComboBox, LineEdit } from "std-widgets.slint";
+import { ListView, LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store, TreeRow } from "store.slint";
-import { Card, Btn, Field, Label, Note, Check, Chevron } from "widgets.slint";
+import { Card, Btn, Field, Note, Check, Chevron, XField, XCombo } from "widgets.slint";
 
 component Cell inherits Text {
     in property <bool> head;
@@ -106,11 +106,13 @@ export component ProgramPage inherits Rectangle {
                         text: "BU › MODEL › STATION";
                     }
                 }
+                Cell { head: true; text: "JIG"; horizontal-stretch: 16; }
                 Cell { head: true; text: "UNIT"; horizontal-stretch: 10; }
                 Cell { head: true; text: "SET"; horizontal-stretch: 9; }
                 Cell { head: true; text: "HI"; horizontal-stretch: 9; }
                 Cell { head: true; text: "LOW"; horizontal-stretch: 9; }
-                Cell { head: true; text: "COUNT"; horizontal-stretch: 8; }
+                Cell { head: true; text: "COUNT"; horizontal-stretch: 9; }
+                Cell { head: true; text: "DRIVERS"; horizontal-stretch: 11; }
             }
             Rectangle {
                 height: 1px;
@@ -176,11 +178,13 @@ export component ProgramPage inherits Rectangle {
                                 font-size: 0.8 * Theme.rem;
                             }
                         }
+                        Cell { text: r.jig; horizontal-stretch: 16; }
                         Cell { text: r.unit; horizontal-stretch: 10; }
                         Cell { text: r.set; horizontal-stretch: 9; }
                         Cell { text: r.hi; horizontal-stretch: 9; }
                         Cell { text: r.low; horizontal-stretch: 9; }
-                        Cell { text: r.count; horizontal-stretch: 8; }
+                        Cell { text: r.count; horizontal-stretch: 9; }
+                        Cell { text: r.drivers; horizontal-stretch: 11; }
                     }
                     Rectangle {
                         y: parent.height - 1px;
@@ -212,37 +216,25 @@ export component ProgramPage inherits Rectangle {
                 label: "STATION";
                 text <=> Store.f-station;
             }
-            VerticalLayout {
-                spacing: 0.25 * Theme.rem;
-                Label {
-                    text: "TORQUE UNIT";
-                }
-                ComboBox {
-                    model: Store.units;
-                    current-index <=> Store.f-unit;
-                }
-            }
             Field {
-                label: "SET TORQUE";
-                text <=> Store.f-set;
+                label: "JIG NAME";
+                text <=> Store.f-jig;
             }
-            Field {
-                label: "HI TORQUE";
-                text <=> Store.f-max;
+            XCombo {
+                label: "TORQUE UNIT";
+                model: Store.units;
+                index <=> Store.f-unit;
             }
-            Field {
-                label: "LOW TORQUE";
-                text <=> Store.f-low;
+            HorizontalLayout {
+                spacing: 0.5 * Theme.rem;
+                XField { label: "SET TORQUE"; text <=> Store.f-set; }
+                XField { label: "HI TORQUE"; text <=> Store.f-max; }
+                XField { label: "LOW TORQUE"; text <=> Store.f-low; }
             }
-            VerticalLayout {
-                spacing: 0.25 * Theme.rem;
-                Label {
-                    text: "NO. OF COUNT (readings per cycle)";
-                }
-                ComboBox {
-                    model: ["1", "2", "3", "4", "5"];
-                    current-index <=> Store.f-count;
-                }
+            HorizontalLayout {
+                spacing: 0.5 * Theme.rem;
+                XCombo { label: "NO. OF COUNT"; model: ["1", "2", "3", "4", "5"]; index <=> Store.f-count; }
+                XCombo { label: "NO. OF SCREWDRIVER"; model: ["1", "2", "3"]; index <=> Store.f-drivers; }
             }
             Note {
                 text: Store.prog-note;

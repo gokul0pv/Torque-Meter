@@ -1,8 +1,6 @@
 //! The screwdriver SN interlock: a station has 1 to 3 SN boxes, and every one it uses must hold
 //! its own serial number before a reading is counted. No UI here.
 
-#![allow(dead_code)]
-
 /// Longest SN a box takes, in characters.
 pub const MAX_LEN: usize = 64;
 
@@ -49,6 +47,47 @@ pub fn check(boxes: &[String], need: usize) -> Result<Vec<String>, Problem> {
 /// The first of the `need` boxes still empty (where the next scan goes).
 pub fn next_empty(boxes: &[String], need: usize) -> Option<usize> {
     used(boxes, need).iter().position(|s| s.is_empty())
+}
+
+/// The first box that shows another SN than the running cycle's. An emptied box is no change:
+/// the cycle keeps the SN it started with.
+pub fn changed(boxes: &[String], taken: &[String]) -> Option<usize> {
+    used(boxes, taken.len()).iter().zip(taken).position(|(b, t)| !b.is_empty() && b != t)
+}
+
+/// What Enter (or a scan) in one box means.
+#[derive(Debug, PartialEq, Clone)]
+pub enum Entry {
+    Empty,
+    TooLong,
+    /// another SN than the running cycle's
+    Changed,
+    /// this other box already holds the SN
+    Duplicate(usize),
+    /// good: the SN as it is kept
+    Taken(String),
+}
+
+/// Judges Enter in box `i` of the `need` boxes. `running` holds the SNs of a half done cycle.
+pub fn enter(boxes: &[String], need: usize, i: usize, running: Option<&[String]>) -> Entry {
+    let sns = used(boxes, need);
+    let Some(sn) = sns.get(i).filter(|s| !s.is_empty()) else { return Entry::Empty };
+    if sn.chars().count() > MAX_LEN {
+        return Entry::TooLong;
+    }
+    if let Some(taken) = running {
+        return if taken.get(i) == Some(sn) { Entry::Taken(sn.clone()) } else { Entry::Changed };
+    }
+    let same = sn.to_lowercase();
+    match (0..need).find(|&j| j != i && sns[j].to_lowercase() == same) {
+        Some(j) => Entry::Duplicate(j),
+        None => Entry::Taken(sn.clone()),
+    }
+}
+
+/// The SNs as one text, for the status line and messages.
+pub fn join(sns: &[String]) -> String {
+    sns.join(" · ")
 }
 
 #[cfg(test)]
@@ -117,5 +156,72 @@ mod tests {
         assert_eq!(check(&b(&["A"]), 3), Err(Problem::Missing(1)));
         assert_eq!(next_empty(&b(&["A"]), 2), Some(1));
         assert_eq!(next_empty(&b(&["A", ""]), 1), None);
+    }
+
+    /// Every order of 1 to 3 boxes, each box typed with or without Enter: nothing typed is lost
+    /// and the check passes only once all boxes are filled.
+    #[test]
+    fn typed_ahead_in_any_order_with_and_without_enter() {
+        let orders: [&[usize]; 9] = [&[0], &[0, 1], &[1, 0], &[0, 1, 2], &[0, 2, 1], &[1, 0, 2], &[1, 2, 0], &[2, 0, 1], &[2, 1, 0]];
+        for order in orders {
+            let need = order.len();
+            for enters in 0..1u32 << need {
+                // a finished cycle leaves every box empty
+                let mut boxes = vec![String::new(); need];
+                for (step, &slot) in order.iter().enumerate() {
+                    assert!(matches!(check(&boxes, need), Err(Problem::Missing(_))));
+                    boxes[slot] = format!(" SN{} ", slot);
+                    if enters & (1 << step) != 0 {
+                        let Entry::Taken(sn) = enter(&boxes, need, slot, None) else { panic!("{:?} box {}", order, slot) };
+                        boxes[slot] = sn;
+                    }
+                }
+                let want: Vec<String> = (0..need).map(|i| format!("SN{}", i)).collect();
+                assert_eq!(check(&boxes, need), Ok(want), "{:?} {:b}", order, enters);
+            }
+        }
+    }
+
+    #[test]
+    fn changed_mid_cycle_in_each_box() {
+        let taken = b(&["A", "B", "C"]);
+        assert_eq!(changed(&taken, &taken), None);
+        for i in 0..3 {
+            let mut boxes = taken.clone();
+            boxes[i] = "X".into();
+            assert_eq!(changed(&boxes, &taken), Some(i));
+            assert_eq!(enter(&boxes, 3, i, Some(&taken)), Entry::Changed);
+            boxes[i] = format!(" {} ", taken[i]);
+            assert_eq!(changed(&boxes, &taken), None);
+            assert_eq!(enter(&boxes, 3, i, Some(&taken)), Entry::Taken(taken[i].clone()));
+            boxes[i].clear();
+            assert_eq!(changed(&boxes, &taken), None);
+        }
+        assert_eq!(changed(&b(&["A", "X", "Y"]), &taken), Some(1));
+        // boxes the station does not use are never looked at
+        assert_eq!(changed(&b(&["A", "X", "Y"]), &taken[..1]), None);
+    }
+
+    #[test]
+    fn enter_in_one_box() {
+        assert_eq!(enter(&b(&[" \r", "B"]), 2, 0, None), Entry::Empty);
+        assert_eq!(enter(&b(&["A", "B"]), 1, 1, None), Entry::Empty);
+        assert_eq!(enter(&["x".repeat(MAX_LEN + 1)], 1, 0, None), Entry::TooLong);
+        for (i, j) in [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)] {
+            let mut boxes = b(&["", "", ""]);
+            boxes[i] = "sn-x".into();
+            boxes[j] = "SN-X".into();
+            assert_eq!(enter(&boxes, 3, i, None), Entry::Duplicate(j));
+        }
+        // the same SN in a box that is not used does not count
+        assert_eq!(enter(&b(&["A", "A"]), 1, 0, None), Entry::Taken("A".into()));
+        // a scan of the running cycle's own SN stays good while another box shows the same
+        assert_eq!(enter(&b(&["A", "A"]), 2, 0, Some(&b(&["A", "B"]))), Entry::Taken("A".into()));
+    }
+
+    #[test]
+    fn joined() {
+        assert_eq!(join(&b(&["A"])), "A");
+        assert_eq!(join(&b(&["A", "B", "C"])), "A · B · C");
     }
 }

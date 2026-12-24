@@ -24,13 +24,13 @@ pub fn num(v: f64) -> String {
 
 pub fn fields(p: &Program, o: &Outcome, device: &str, sns: &[String]) -> Vec<(String, String)> {
     // all three SN elements are always there; those the station does not use stay empty
-    let sn = |i: usize| sns.get(i).filter(|_| i < p.drivers as usize).cloned().unwrap_or_default();
+    let sn = |i: usize| sns.get(i).filter(|_| i < p.screwdrivers() as usize).cloned().unwrap_or_default();
     let mut f: Vec<(String, String)> = vec![
         ("BU".into(), p.bu.clone()),
         ("Model".into(), p.model.clone()),
         ("Station".into(), p.station.clone()),
         ("Jig_Name".into(), p.jig.clone()),
-        ("No_of_Screwdriver".into(), p.drivers.to_string()),
+        ("No_of_Screwdriver".into(), p.screwdrivers().to_string()),
         ("Screwdriver_SN".into(), sn(0)),
         ("Screwdriver_SN_2".into(), sn(1)),
         ("Screwdriver_SN_3".into(), sn(2)),

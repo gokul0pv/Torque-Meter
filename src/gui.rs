@@ -22,6 +22,7 @@ use crate::history::{self, Record};
 use crate::meter::{self, Event, Link, LinkConfig, PortInfo, Tone};
 use crate::programs::{self, Program};
 use crate::shift;
+use crate::sn::{self, Entry, Problem};
 use crate::units::{convert, Unit};
 use crate::xmlout;
 
@@ -170,8 +171,9 @@ pub struct State {
     a_key: String,
     confirm: Option<Confirm>,
     last_facts: Instant,
-    // the screwdriver's SN typed on Live (required before readings count)
-    barcode: String,
+    // the screwdrivers' SNs taken on Live, one for each screwdriver of the program ("": not yet);
+    // all of them are required before readings count
+    sns: Vec<String>,
     // Torque Meter tab: what the meter sent (newest first), the mode its lines show, link off by hand
     reads: VecDeque<ReadRow>,
     mode_seen: String,
@@ -214,6 +216,16 @@ impl State {
 
     fn program(&self) -> Option<&Program> {
         self.sel.and_then(|i| self.programs.get(i))
+    }
+
+    /// How many SN boxes Live shows: one for each screwdriver of the program, one with no program.
+    fn sn_need(&self) -> usize {
+        self.program().map(|p| p.screwdrivers() as usize).unwrap_or(1)
+    }
+
+    /// "the screwdriver SN" when there is one box, else "screwdriver SN 2" for the box at `i`.
+    fn sn_name(&self, i: usize) -> String {
+        if self.sn_need() == 1 { "the screwdriver SN".into() } else { format!("screwdriver SN {}", i + 1) }
     }
 
     fn limits(&self) -> Option<Limits> {
@@ -484,50 +496,36 @@ impl State {
             self.set_status(format!("Reading {} not counted · select BU, Model and Station first", shown), "wait");
             return;
         };
-        // the SN is what the box shows: typed (Enter not needed) or scanned
-        if self.cycle.done.is_some() || !self.cycle.running() {
-            let typed = self.ui().map(|u| u.global::<Store>().get_barcode_text().to_string()).unwrap_or_default();
-            let typed: String = typed.trim().chars().filter(|c| !c.is_control()).collect();
-            if typed.is_empty() {
-                self.barcode.clear();
-            } else if typed.chars().count() <= 64 {
-                self.barcode = typed;
-            }
-            if self.cycle.done.is_some() && !self.barcode.is_empty() {
-                self.cycle.reset();
-            }
-        }
+        // the SNs are what the boxes show: typed (Enter not needed) or scanned
+        let boxes = self.sn_boxes();
         if self.cycle.running() {
             // another SN typed mid-cycle (no Enter): this reading is not counted for either SN
-            let typed = self.ui().map(|u| u.global::<Store>().get_barcode_text().to_string()).unwrap_or_default();
-            let typed: String = typed.trim().chars().filter(|c| !c.is_control()).collect();
-            if !typed.is_empty() && typed != self.barcode {
+            if let Some(i) = sn::changed(&boxes, &self.sns) {
+                let one = self.sns.len() == 1;
                 self.note_read(shown_unit.clone(), "SN changed", "x");
-                self.lcd_note("NOT COUNTED · SN CHANGED MID-CYCLE");
-                self.toast(format!("SN {} · finish or reset the cycle of {} first · reading {} not counted", typed, self.barcode, shown), "ng");
-                self.show_barcode(true);
+                self.lcd_note(&if one { "NOT COUNTED · SN CHANGED MID-CYCLE".to_string() } else { format!("NOT COUNTED · SN {} CHANGED MID-CYCLE", i + 1) });
+                self.toast(format!("{} · reading {} not counted", self.sn_changed_text(i, &sn::clean(&boxes[i])), shown), "ng");
+                self.set_sn_text(i, &self.sns[i]);
+                self.focus_sn(i);
                 self.show_twin_facts();
                 return;
             }
-        }
-        if self.barcode.is_empty() {
-            self.note_read(shown_unit.clone(), "No SN", "x");
-            self.lcd_note("NOT COUNTED · TYPE THE SCREWDRIVER SN");
-            // a finished cycle keeps its verdict and reason on screen; only the toast tells
-            if self.cycle.done.is_none() {
-                self.lamp.clear();
-                self.set_status(format!("Reading {} not counted · type the screwdriver SN first", shown), "wait");
+        } else {
+            match sn::check(&boxes, self.sn_need()) {
+                Ok(sns) => {
+                    self.sns = sns;
+                    if self.cycle.done.is_some() {
+                        self.cycle.reset();
+                    }
+                }
+                Err(problem) => {
+                    self.sn_missing(problem, &boxes, &shown, shown_unit);
+                    return;
+                }
             }
-            if self.ui().map(|u| u.global::<Store>().get_page() == "live").unwrap_or(false) {
-                self.toast("Type the screwdriver SN first · this reading was not counted", "wait");
-                self.focus_barcode();
-            }
-            self.show_barcode(false);
-            self.show_twin_facts();
-            return;
         }
         self.lcd_note("");
-        self.show_barcode(false);
+        self.show_sns();
         let v = round2(convert(v, self.cfg.meter_unit, p.unit));
         let was_done = self.cycle.done.is_some();
         let out = self.cycle.push(v, p.low, p.max);
@@ -546,6 +544,49 @@ impl State {
         }
         self.show_charts_live();
         self.show_twin_facts();
+    }
+
+    /// A reading came while the SN boxes are not in order: it is not counted, and the box that
+    /// needs a scan is told and gets the cursor.
+    fn sn_missing(&mut self, problem: Problem, boxes: &[String], shown: &str, shown_unit: String) {
+        let one = self.sn_need() == 1;
+        let (slot, tag, lcd, want) = match problem {
+            Problem::Missing(i) => (i, "No SN", format!("TYPE {}", self.sn_name(i).to_uppercase()), format!("type {} first", self.sn_name(i))),
+            Problem::TooLong(i) => (
+                i,
+                "SN too long",
+                if one { "SN TOO LONG".to_string() } else { format!("SN {} IS TOO LONG", i + 1) },
+                format!("{} is longer than {} characters · type it again", self.sn_name(i), sn::MAX_LEN),
+            ),
+            Problem::Duplicate(a, b) => (b, "SN twice", format!("SN {} AND {} ARE THE SAME", a + 1, b + 1), format!("SN {} is in box {} and box {} · scan the other screwdriver", sn::clean(&boxes[b]), a + 1, b + 1)),
+        };
+        // an SN stays taken only while its box still shows it
+        for (taken, shows) in self.sns.iter_mut().zip(boxes) {
+            if *taken != sn::clean(shows) {
+                taken.clear();
+            }
+        }
+        self.note_read(shown_unit, tag, "x");
+        self.lcd_note(&format!("NOT COUNTED · {}", lcd));
+        // a finished cycle keeps its verdict and reason on screen; only the toast tells
+        if self.cycle.done.is_none() {
+            self.lamp.clear();
+            self.set_status(format!("Reading {} not counted · {}", shown, want), "wait");
+        }
+        if self.ui().map(|u| u.global::<Store>().get_page() == "live").unwrap_or(false) {
+            let mut want = want.chars();
+            let want: String = want.next().into_iter().flat_map(char::to_uppercase).chain(want).collect();
+            self.toast(format!("{} · this reading was not counted", want), "wait");
+            self.focus_sn(slot);
+        }
+        self.show_sns();
+        self.show_twin_facts();
+    }
+
+    /// Why an SN typed in box `i` of a half done cycle is refused.
+    fn sn_changed_text(&self, i: usize, typed: &str) -> String {
+        let at = if self.sns.len() == 1 { String::new() } else { format!(" in box {}", i + 1) };
+        format!("SN {}{} · finish or reset the cycle of {} first", typed, at, sn::join(&self.sns))
     }
 
     fn finish(&mut self, p: &Program, mut o: Outcome) {
@@ -575,7 +616,7 @@ impl State {
                 dir: self.cfg.xml(),
                 unsent: self.cfg.data().join("XMLFiles_unsent"),
                 name: xmlout::station_file(p),
-                fields: xmlout::fields(p, &o, &self.cfg.device, std::slice::from_ref(&self.barcode)),
+                fields: xmlout::fields(p, &o, &self.cfg.device, &self.sns),
             });
             xml_name = "saving".into();
         } else if !self.cfg.xml_enabled {
@@ -597,14 +638,15 @@ impl State {
             ave: o.ave,
             ok: o.ok,
             xml: xml_name,
-            sns: vec![self.barcode.clone()],
+            sns: self.sns.clone(),
             shift: o.shift.clone(),
             shift_date: o.shift_date.clone(),
             jig: p.jig.clone(),
-            drivers: p.drivers,
+            drivers: p.screwdrivers(),
         };
-        // the part is done: its barcode is cleared and the box is ready for the next scan
-        let done = std::mem::take(&mut self.barcode);
+        // the part is done: its SNs are cleared and the boxes are ready for the next scans
+        let done = sn::join(&self.sns);
+        self.clear_sns();
         if let Some(job) = job {
             let id = job.id;
             if self.xml_tx.send(xmlout::Msg::Write(job)).is_ok() {
@@ -612,7 +654,6 @@ impl State {
                 self.xml_wait.push_back(XmlWait { id, rec, text: text.clone(), ok: o.ok, sn: done.clone() });
                 self.set_status(format!("{} · saving the XML… · SN {} · type the next screwdriver SN", text, done), tone);
                 self.status_id = id;
-                self.show_barcode(true);
                 return;
             }
             let mut rec = rec;
@@ -624,7 +665,6 @@ impl State {
             self.save_history(rec);
         }
         self.set_status(format!("{} · SN {} · type the next screwdriver SN", text, done), tone);
-        self.show_barcode(true);
         self.show_analyse();
     }
 
@@ -692,57 +732,138 @@ impl State {
         }
     }
 
-    fn show_barcode(&self, clear_box: bool) {
+    /// What the SN boxes on screen hold now (only the boxes the program uses).
+    fn sn_boxes(&self) -> Vec<String> {
+        let Some(ui) = self.ui() else { return self.sns.clone() };
+        let st = ui.global::<Store>();
+        let all = [st.get_sn_text_1(), st.get_sn_text_2(), st.get_sn_text_3()];
+        all.iter().take(self.sn_need()).map(|t| t.to_string()).collect()
+    }
+
+    fn set_sn_text(&self, i: usize, text: &str) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        st.set_barcode(ss(&self.barcode));
-        if clear_box {
-            st.set_barcode_text(ss(&self.barcode));
-            self.focus_barcode();
+        match i {
+            0 => st.set_sn_text_1(ss(text)),
+            1 => st.set_sn_text_2(ss(text)),
+            _ => st.set_sn_text_3(ss(text)),
         }
     }
 
-    /// Puts the cursor in the SN box, never while a dialog is open or another screen is shown.
-    fn focus_barcode(&self) {
+    /// The number of boxes and which of them are taken.
+    fn show_sns(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        let taken = |i: usize| self.sns.get(i).is_some_and(|s| !s.is_empty());
+        st.set_sn_count(self.sns.len() as i32);
+        st.set_sn_taken_1(taken(0));
+        st.set_sn_taken_2(taken(1));
+        st.set_sn_taken_3(taken(2));
+    }
+
+    /// Empties every box for the next part, cursor in the first.
+    fn clear_sns(&mut self) {
+        self.sns = vec![String::new(); self.sn_need()];
+        for i in 0..programs::MAX_DRIVERS as usize {
+            self.set_sn_text(i, "");
+        }
+        self.show_sns();
+        self.focus_sn(0);
+    }
+
+    /// The boxes follow the program: one that disappears is emptied, so an SN nobody sees is never
+    /// used; the others keep their text.
+    fn fit_sns(&mut self) {
+        let need = self.sn_need();
+        self.sns.resize(need, String::new());
+        for i in need..programs::MAX_DRIVERS as usize {
+            self.set_sn_text(i, "");
+        }
+        self.show_sns();
+    }
+
+    /// Puts the cursor in SN box `i`, never while a dialog is open or another screen is shown.
+    fn focus_sn(&self, i: usize) {
         if let Some(ui) = self.ui() {
             let st = ui.global::<Store>();
             if st.get_page() != "live" || st.get_login_open() || st.get_confirm_open() || st.get_copy_open() || st.get_search_level() >= 0 {
                 return;
             }
-            st.set_barcode_focus(st.get_barcode_focus() + 1);
+            st.set_sn_focus_slot(i as i32);
+            st.set_sn_focus(st.get_sn_focus() + 1);
         }
     }
 
-    /// A scanned (or typed + Enter) barcode. A different part while a cycle is half done is refused.
-    fn barcode_entered(&mut self, text: &str) {
-        let code: String = text.trim().chars().filter(|c| !c.is_control()).collect();
-        if code.is_empty() {
+    /// A scanned (or typed + Enter) SN in box `slot`. A different SN while a cycle is half done is
+    /// refused. Only this box is written: what is typed in the others stays.
+    fn sn_entered(&mut self, slot: i32, text: &str) {
+        let (i, need) = (slot.max(0) as usize, self.sn_need());
+        if i >= need {
             return;
         }
-        if code.chars().count() > 64 {
-            self.toast("Screwdriver SN longer than 64 characters · not taken", "ng");
-            self.show_barcode(true);
-            return;
-        }
-        if self.cycle.running() && code != self.barcode {
-            self.toast(format!("SN {} · finish or reset the cycle of {} first", code, self.barcode), "ng");
-            self.show_barcode(true);
-            return;
-        }
+        let mut boxes = self.sn_boxes();
+        boxes[i] = text.to_string();
+        let running = self.cycle.running();
+        let code = match sn::enter(&boxes, need, i, running.then_some(self.sns.as_slice())) {
+            Entry::Empty => return,
+            Entry::TooLong => {
+                self.toast(format!("Screwdriver SN longer than {} characters · not taken", sn::MAX_LEN), "ng");
+                self.set_sn_text(i, &self.sns[i]);
+                self.focus_sn(i);
+                return;
+            }
+            Entry::Changed => {
+                self.toast(self.sn_changed_text(i, &sn::clean(text)), "ng");
+                self.set_sn_text(i, &self.sns[i]);
+                self.focus_sn(i);
+                return;
+            }
+            Entry::Duplicate(j) => {
+                self.toast(format!("SN {} is already in box {} · scan the other screwdriver", sn::clean(text), j + 1), "ng");
+                self.sns[i].clear();
+                self.set_sn_text(i, "");
+                self.show_sns();
+                self.focus_sn(i);
+                self.show_twin_facts();
+                return;
+            }
+            Entry::Taken(code) => code,
+        };
         if self.cycle.done.is_some() {
             self.cycle.reset();
             self.lamp.clear();
         }
-        self.barcode = code;
+        self.set_sn_text(i, &code);
+        boxes[i] = code.clone();
+        self.sns[i] = code;
         self.lcd_note("");
-        let next = match self.program() {
-            Some(p) => format!("SN {} · run the torque meter · {} readings", self.barcode, p.count),
-            None => format!("SN {} · now select BU, Model and Station", self.barcode),
+        let (next, tone, focus) = if running {
+            (self.sn_ready_text(), "info", i)
+        } else {
+            match sn::check(&boxes, need) {
+                // the last one is in: those typed without Enter are taken with it
+                Ok(sns) => {
+                    self.sns = sns;
+                    (self.sn_ready_text(), "info", i)
+                }
+                Err(Problem::Missing(j)) => (format!("SN {} is in box {} · now type screwdriver SN {}", self.sns[i], i + 1, j + 1), "info", j),
+                Err(Problem::TooLong(j)) => (format!("Screwdriver SN {} is longer than {} characters · type it again", j + 1, sn::MAX_LEN), "wait", j),
+                Err(Problem::Duplicate(a, b)) => (format!("SN {} is in box {} and box {} · scan the other screwdriver", sn::clean(&boxes[b]), a + 1, b + 1), "wait", b),
+            }
         };
-        self.show_barcode(true);
-        self.set_status(next, "info");
+        self.show_sns();
+        self.focus_sn(focus);
+        self.set_status(next, tone);
         self.show_charts_live();
         self.show_twin_facts();
+    }
+
+    /// The status line once every SN is taken.
+    fn sn_ready_text(&self) -> String {
+        match self.program() {
+            Some(p) => format!("SN {} · run the torque meter · {} readings", sn::join(&self.sns), p.count),
+            None => format!("SN {} · now select BU, Model and Station", sn::join(&self.sns)),
+        }
     }
 
     fn retry_history(&mut self) {
@@ -818,6 +939,7 @@ impl State {
         let old = self.cycle_prog.clone();
         self.sel = new_sel;
         let new = self.program().cloned();
+        self.fit_sns();
         let changed = match (&old, &new) {
             (Some(a), Some(b)) => a != b,
             (None, None) => false,
@@ -828,15 +950,19 @@ impl State {
             self.cycle_prog = new.clone();
             self.cycle = Cycle::new(new.as_ref().map(|p| p.count as usize).unwrap_or(1));
             self.lamp.clear();
+            // it may name a box that is gone
+            self.lcd_note("");
             if had {
                 self.toast("Program changed · the unfinished cycle was cleared", "wait");
             }
             self.status = match &new {
                 Some(p) => (
-                    if self.barcode.is_empty() {
-                        format!("Ready · type the screwdriver SN, then run the torque meter · {} readings make one cycle", p.count)
-                    } else {
-                        format!("SN {} · run the torque meter · {} readings make one cycle", self.barcode, p.count)
+                    match sn::check(&self.sn_boxes(), self.sn_need()) {
+                        Ok(sns) => format!("SN {} · run the torque meter · {} readings make one cycle", sn::join(&sns), p.count),
+                        Err(_) => {
+                            let what = if self.sn_need() == 1 { "the screwdriver SN".to_string() } else { format!("the {} screwdriver SNs", self.sn_need()) };
+                            format!("Ready · type {}, then run the torque meter · {} readings make one cycle", what, p.count)
+                        }
                     },
                     "info".into(),
                 ),
@@ -882,6 +1008,12 @@ impl State {
             _ => self.station = value,
         }
         self.resolve(true);
+        // the station is picked: the next scan goes to the first SN box still empty
+        if self.program().is_some() {
+            if let Some(i) = sn::next_empty(&self.sn_boxes(), self.sn_need()) {
+                self.focus_sn(i);
+            }
+        }
     }
 
     fn show_selection(&self) {
@@ -961,6 +1093,12 @@ impl State {
             fact("LOW TORQUE", p.map(|p| xmlout::num(p.low)).unwrap_or(dash.clone()), ""),
             fact("NO. OF COUNT", p.map(|p| format!("{}/{}", n, p.count)).unwrap_or(dash.clone()), ""),
         ]));
+        st.set_jig_set(p.is_some_and(|p| !p.jig.is_empty()));
+        st.set_jig_text(ss(match p {
+            Some(p) if !p.jig.is_empty() => p.jig.as_str(),
+            Some(_) => "not set",
+            None => "—",
+        }));
         let count = p.map(|p| p.count as usize).unwrap_or(5);
         let ordinal = ["1st", "2nd", "3rd", "4th", "5th"];
         let mut boxes = Vec::new();
@@ -1042,8 +1180,18 @@ impl State {
             Some(p) if p.unit != self.cfg.meter_unit => (format!("{} → {}", self.cfg.meter_unit.label(), p.unit.label()), "wait"),
             _ => (self.cfg.meter_unit.label().to_string(), ""),
         };
+        // a half done cycle has its SNs; before it, what the boxes hold is what a reading would use
+        let boxes = self.sn_boxes();
+        let sns = if self.cycle.running() { Ok(self.sns.clone()) } else { sn::check(&boxes, self.sn_need()) };
+        let (sn_text, sn_tone) = match sns {
+            Ok(sns) => (sn::join(&sns), "ok"),
+            Err(Problem::Missing(_)) if boxes.len() == 1 => ("type it first".to_string(), "wait"),
+            Err(_) if boxes.len() == 1 => ("too long".to_string(), "wait"),
+            Err(_) => (format!("{} of {} typed", boxes.iter().filter(|b| !sn::clean(b).is_empty()).count(), boxes.len()), "wait"),
+        };
         st.set_twin_facts(model(vec![
-            fact("Screwdriver SN", if self.barcode.is_empty() { "type it first".to_string() } else { self.barcode.clone() }, if self.barcode.is_empty() { "wait" } else { "ok" }),
+            fact("Screwdriver SN", sn_text, sn_tone),
+            fact("Jig", p.map(|p| if p.jig.is_empty() { "not set" } else { p.jig.as_str() }).unwrap_or("—"), ""),
             fact("Meter link", &self.link_text, link_tone),
             fact("Shift", { let (a, b) = self.cfg.shift.at(Local::now()); format!("{} · {}{}", a, b, if self.cfg.shift.manual { " (by hand)" } else { "" }) }, if self.cfg.shift.manual { "wait" } else { "" }),
             fact("Last reading", self.last_live.as_ref().map(|(t, v)| format!("{} · {}", v, ago(*t))).unwrap_or_else(|| "none yet".into()), ""),
@@ -1228,7 +1376,7 @@ impl State {
                 open: bu_open,
                 kids: true,
                 current: false,
-                unit: ss(""), set: ss(""), hi: ss(""), low: ss(""), count: ss(""),
+                unit: ss(""), set: ss(""), hi: ss(""), low: ss(""), count: ss(""), jig: ss(""), drivers: ss(""),
             });
             nodes.push(Node::Bu(bu.clone()));
             if !bu_open {
@@ -1246,7 +1394,7 @@ impl State {
                     open: m_open,
                     kids: true,
                     current: false,
-                    unit: ss(""), set: ss(""), hi: ss(""), low: ss(""), count: ss(""),
+                    unit: ss(""), set: ss(""), hi: ss(""), low: ss(""), count: ss(""), jig: ss(""), drivers: ss(""),
                 });
                 nodes.push(Node::Model(bu.clone(), m.clone()));
                 if !m_open {
@@ -1267,6 +1415,8 @@ impl State {
                         hi: ss(xmlout::num(p.max)),
                         low: ss(xmlout::num(p.low)),
                         count: ss(p.count.to_string()),
+                        jig: ss(&p.jig),
+                        drivers: ss(p.screwdrivers().to_string()),
                     });
                     nodes.push(Node::Station(i));
                 }
@@ -1513,6 +1663,8 @@ impl State {
         st.set_f_max(ss(fmt_plain(p.max)));
         st.set_f_low(ss(fmt_plain(p.low)));
         st.set_f_count(p.count as i32 - 1);
+        st.set_f_jig(ss(&p.jig));
+        st.set_f_drivers(p.screwdrivers() as i32 - 1);
         self.prog_note("", "");
     }
 
@@ -1525,6 +1677,8 @@ impl State {
         }
         st.set_f_unit(Unit::LbfIn.index() as i32);
         st.set_f_count(4);
+        st.set_f_jig(ss(""));
+        st.set_f_drivers(0);
         self.prog_note("", "");
     }
 
@@ -1541,8 +1695,8 @@ impl State {
             max: num(st.get_f_max()),
             low: num(st.get_f_low()),
             count: (st.get_f_count() + 1).max(0) as u32,
-            jig: String::new(),
-            drivers: 1,
+            jig: st.get_f_jig().trim().to_string(),
+            drivers: (st.get_f_drivers() + 1).max(0) as u32,
         };
         let editing = if st.get_prog_sel() >= 0 { Some(st.get_prog_sel() as usize) } else { None };
         if let Err(e) = programs::validate(&p, &self.programs, editing) {
@@ -1767,7 +1921,7 @@ impl State {
         }
     }
 
-    /// Fills the dummy form from the Live program, the SN box and the clock.
+    /// Fills the dummy form from the Live program, the SN boxes and the clock.
     fn x_fill(&mut self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
@@ -1782,13 +1936,24 @@ impl State {
             st.set_x_low(ss(xmlout::num(p.low)));
             st.set_x_count(p.count as i32 - 1);
         }
-        let sn = st.get_barcode_text().trim().to_string();
         let last = self.history.last().cloned();
-        if !sn.is_empty() {
-            st.set_x_sn(ss(sn));
-        } else if let Some(r) = &last {
-            st.set_x_sn(ss(r.sns.first().map(String::as_str).unwrap_or("")));
+        // the jig and the number of screwdrivers of the Live program, else of the last saved cycle
+        let (jig, drivers) = match (self.program(), &last) {
+            (Some(p), _) => (p.jig.clone(), p.screwdrivers()),
+            (None, Some(r)) => (r.jig.clone(), r.drivers),
+            (None, None) => (String::new(), 1),
+        };
+        st.set_x_jig(ss(jig));
+        st.set_x_drivers(drivers as i32 - 1);
+        // the SNs of the cycle that runs, else those in the boxes, else of the last saved cycle
+        let mut sns: Vec<String> = if self.cycle.running() { self.sns.clone() } else { self.sn_boxes().iter().map(|b| sn::clean(b)).collect() };
+        if sns.iter().all(|s| s.is_empty()) {
+            sns = last.as_ref().map(|r| r.sns.clone()).unwrap_or_default();
         }
+        let sn = |i: usize| ss(sns.get(i).filter(|_| i < drivers as usize).map(String::as_str).unwrap_or(""));
+        st.set_x_sn_1(sn(0));
+        st.set_x_sn_2(sn(1));
+        st.set_x_sn_3(sn(2));
         // the readings of the cycle on screen, else of the last saved cycle
         let values: Vec<f64> = match &self.cycle.done {
             Some(o) => o.values.clone(),
@@ -1882,8 +2047,8 @@ impl State {
             max: hi,
             low,
             count,
-            jig: String::new(),
-            drivers: 1,
+            jig: st.get_x_jig().trim().to_string(),
+            drivers: (st.get_x_drivers() + 1).clamp(1, programs::MAX_DRIVERS as i32) as u32,
         };
         let o = Outcome {
             values,
@@ -1893,7 +2058,9 @@ impl State {
             shift: st.get_x_shift().trim().to_string(),
             shift_date: st.get_x_sdate().trim().to_string(),
         };
-        let fields = xmlout::fields(&p, &o, st.get_x_device().trim(), &[st.get_x_sn().trim().to_string()]);
+        // the boxes the number of screwdrivers does not show are left out by `fields`
+        let sns = [st.get_x_sn_1(), st.get_x_sn_2(), st.get_x_sn_3()].map(|s| sn::clean(&s));
+        let fields = xmlout::fields(&p, &o, st.get_x_device().trim(), &sns);
         let name = xmlout::station_file(&p);
         let mut dlg = rfd::FileDialog::new().set_title("Save the dummy XML").add_filter("XML", &["xml"]).set_file_name(&name);
         if self.cfg.xml().is_dir() {
@@ -2305,7 +2472,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         a_key: String::new(),
         confirm: None,
         last_facts: Instant::now(),
-        barcode: String::new(),
+        sns: vec![String::new()],
         reads: VecDeque::new(),
         mode_seen: String::new(),
         link_stopped: false,
@@ -2337,7 +2504,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
             });
         }};
     }
-    on!(on_barcode_entered, |s, t| s.barcode_entered(t.as_str()));
+    on!(on_sn_entered, |s, slot, t| s.sn_entered(slot, t.as_str()));
     on!(on_search, |s, level, t| s.search(level, t.as_str()));
     on!(on_search_pick, |s, level, i| s.search_pick(level, i));
     on!(on_search_accept, |s, level| s.search_accept(level));

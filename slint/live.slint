@@ -1,4 +1,4 @@
-// Live: pick BU / Model / Station, the meter twin, 1st..5th torque + average, verdict and three charts.
+// Live: pick BU / Model / Station, type the screwdriver SNs, the meter twin, 1st..5th torque + average, verdict and three charts.
 // Open to everyone (no password).
 
 import { Button, LineEdit, ListView } from "std-widgets.slint";
@@ -239,6 +239,46 @@ component BoxTile inherits Rectangle {
     }
 }
 
+// One screwdriver SN box. All three are always there (so the cursor can go to one the moment the
+// station needs it); those the station does not use take no room and cannot be reached.
+component SnBox inherits HorizontalLayout {
+    in property <int> slot;
+    in-out property <string> text;
+    in property <bool> taken;
+    property <bool> used: root.slot <= Store.sn-count;
+    public function focus-field() {
+        field.focus();
+        // a scan replaces what the box shows
+        field.select-all();
+    }
+    visible: root.used;
+    // the gap to the box before it, added to the widths so that all boxes come out equal
+    property <length> gap: root.used && root.slot > 1 ? 0.6 * Theme.rem : 0px;
+    padding-left: root.gap;
+    horizontal-stretch: root.used ? 1 : 0;
+    min-width: root.used ? 8 * Theme.rem + root.gap : 0px;
+    preferred-width: root.used ? 14 * Theme.rem + root.gap : 0px;
+    max-width: root.used ? 10000px : 0px;
+    VerticalLayout {
+        spacing: 0.25 * Theme.rem;
+        Label {
+            text: (Store.sn-count == 1 ? "SCREWDRIVER SN" : "SCREWDRIVER " + root.slot + " SN") + (root.taken ? " · TAKEN" : " · TYPE");
+            color: root.taken ? Theme.ok : Theme.wait;
+            overflow: elide;
+        }
+        field := LineEdit {
+            vertical-stretch: 1;
+            min-width: 0px;
+            enabled: root.used;
+            text <=> root.text;
+            placeholder-text: Store.sn-count == 1 ? "Type the screwdriver SN" : "Type SN " + root.slot;
+            accepted(t) => {
+                Store.sn-entered(root.slot - 1, t);
+            }
+        }
+    }
+}
+
 export component LivePage inherits Rectangle {
     VerticalLayout {
         padding: Theme.pad;
@@ -254,36 +294,6 @@ export component LivePage inherits Rectangle {
                 spacing: 0.6 * Theme.rem;
               HorizontalLayout {
                 spacing: 0.8 * Theme.rem;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    min-width: 9 * Theme.rem;
-                    preferred-width: clamp(bcm.preferred-width + 3 * Theme.rem, 13 * Theme.rem, 40 * Theme.rem);
-                    spacing: 0.25 * Theme.rem;
-                    Label {
-                        text: Store.barcode != "" ? "SCREWDRIVER SN · TAKEN" : "SCREWDRIVER SN · TYPE FIRST";
-                        color: Store.barcode != "" ? Theme.ok : Theme.wait;
-                    }
-                    // a row like the BU / Model / Station pickers, so the SN box lines up with them;
-                    // the hidden text that sizes the column sits beside the box, not under it
-                    HorizontalLayout {
-                        spacing: 0;
-                        bc := LineEdit {
-                            horizontal-stretch: 1;
-                            text <=> Store.barcode-text;
-                            placeholder-text: "Type the screwdriver SN";
-                            accepted(t) => {
-                                Store.barcode-entered(t);
-                            }
-                        }
-                        Rectangle {
-                            width: 0px;
-                            bcm := Text {
-                                visible: false;
-                                text: Store.barcode-text;
-                            }
-                        }
-                    }
-                }
                 bu := SearchPick {
                     horizontal-stretch: 1;
                     min-width: 8 * Theme.rem;
@@ -335,9 +345,54 @@ export component LivePage inherits Rectangle {
                         Store.search-accept(2);
                     }
                 }
+                // the station's jig: fixed by the program, so a box to read, not to type in
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 8 * Theme.rem;
+                    preferred-width: clamp(jt.preferred-width + 2 * Theme.rem, 11 * Theme.rem, 40 * Theme.rem);
+                    spacing: 0.25 * Theme.rem;
+                    Label {
+                        text: "JIG NAME";
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.inner;
+                        border-radius: Theme.r-sm;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        jt := Text {
+                            x: 0.7 * Theme.rem;
+                            width: parent.width - 1.4 * Theme.rem;
+                            height: parent.height;
+                            text: Store.jig-text;
+                            color: Store.jig-set ? Theme.ink : Theme.faint;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
               }
               HorizontalLayout {
                 spacing: 0.6 * Theme.rem;
+                HorizontalLayout {
+                    spacing: 0;
+                    horizontal-stretch: Store.sn-count * 2;
+                    b1 := SnBox {
+                        slot: 1;
+                        text <=> Store.sn-text-1;
+                        taken: Store.sn-taken-1;
+                    }
+                    b2 := SnBox {
+                        slot: 2;
+                        text <=> Store.sn-text-2;
+                        taken: Store.sn-taken-2;
+                    }
+                    b3 := SnBox {
+                        slot: 3;
+                        text <=> Store.sn-text-3;
+                        taken: Store.sn-taken-3;
+                    }
+                }
                 for f[i] in Store.fixed: Tile {
                     name: f.name;
                     value: f.value;
@@ -384,9 +439,11 @@ export component LivePage inherits Rectangle {
                         Text {
                             horizontal-stretch: 1;
                             text: Store.status-text;
-                            font-size: 0.95 * Theme.rem;
+                            // three SNs make it long: smaller, and cut at the end, never out of the banner
+                            font-size: (self.text.character-count > 130 ? 0.8 : 0.95) * Theme.rem;
                             font-weight: 600;
                             wrap: word-wrap;
+                            overflow: elide;
                             color: Store.verdict != "" ? #ffffff : Theme.tone(Store.status-tone);
                             vertical-alignment: center;
                         }
@@ -452,19 +509,32 @@ export component LivePage inherits Rectangle {
             }
         }
     }
-    // ---- the search list under the active picker (drawn over the page)
-    property <int> bf: Store.barcode-focus;
-    changed bf => {
-        bc.focus();
+    // ---- the cursor in the SN boxes
+    property <int> sf: Store.sn-focus;
+    function focus-sn(slot: int) {
+        if slot == 1 {
+            b2.focus-field();
+        } else if slot == 2 {
+            b3.focus-field();
+        } else {
+            b1.focus-field();
+        }
+    }
+    changed sf => {
+        root.focus-sn(Store.sn-focus-slot);
     }
     Timer {
         interval: 250ms;
         running: true;
         triggered => {
-            bc.focus();
+            // the first box still empty
+            root.focus-sn(Store.sn-text-1 == "" ? 0
+                : Store.sn-count >= 2 && Store.sn-text-2 == "" ? 1
+                : Store.sn-count >= 3 && Store.sn-text-3 == "" ? 2 : 0);
             self.running = false;
         }
     }
+    // ---- the search list under the active picker (drawn over the page)
     property <length> lx: (Store.search-level == 0 ? bu.fx : Store.search-level == 1 ? md.fx : st.fx) - root.absolute-position.x;
     property <length> ly: (Store.search-level == 0 ? bu.fy : Store.search-level == 1 ? md.fy : st.fy) - root.absolute-position.y
         + (Store.search-level == 0 ? bu.fh : Store.search-level == 1 ? md.fh : st.fh) + 4px;
