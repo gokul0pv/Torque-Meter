@@ -1,275 +1,653 @@
 // Program (engineer): BU > Model > Station tree with search and tick boxes (tick a parent for all
-// its children) to delete, copy, export or import many programs at once; the form edits one.
+// its children); what is done with the ticked ones stands in a bar under the list. The form at the
+// right adds or edits one program; Enter walks through it and saves after the last box.
 
-import { ListView, LineEdit } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Store, TreeRow } from "store.slint";
-import { Card, Btn, Field, Note, Check, Chevron, XField, XCombo } from "widgets.slint";
+import { Store } from "store.slint";
+import { Enter, Card, Btn, Input, Combo, Check, Chevron, Label, Row, Note, HeadCell, BodyCell } from "widgets.slint";
 
-component Cell inherits Text {
-    in property <bool> head;
-    font-size: (head ? 0.75 : 0.9) * Theme.rem;
-    font-weight: head ? 700 : 400;
-    color: head ? Theme.faint : Theme.ink;
-    vertical-alignment: center;
-    overflow: elide;
-    min-width: 0px;
+// A few choices side by side, one click each. With the cursor on it: arrow keys, or the first
+// character of a choice; Enter goes on.
+export component Choice inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> index;
+    callback picked(int);
+    callback accepted();
+    function pick(i: int) {
+        if i >= 0 && i < root.items.length {
+            root.index = i;
+            root.picked(i);
+        }
+    }
+    height: Theme.control;
+    horizontal-stretch: 1;
+    min-width: root.items.length * 1.9 * Theme.rem;
+    border-radius: Theme.r-md;
+    background: Theme.inner;
+    border-width: fs.has-focus ? 2px : 1px;
+    border-color: fs.has-focus ? Theme.accent : Theme.line;
+    animate border-color { duration: Theme.d-fast; }
+    forward-focus: fs;
+    accessible-role: radio-group;
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.LeftArrow || e.text == Key.UpArrow {
+                root.pick(root.index - 1);
+                return accept;
+            }
+            if e.text == Key.RightArrow || e.text == Key.DownArrow {
+                root.pick(root.index + 1);
+                return accept;
+            }
+            if e.text == Key.Return {
+                root.accepted();
+                return accept;
+            }
+            if e.text.is-float() && e.text.to-float() >= 1 && e.text.to-float() <= root.items.length {
+                root.pick(e.text.to-float() - 1);
+                return accept;
+            }
+            reject
+        }
+    }
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for item[i] in root.items: Rectangle {
+            property <bool> on: i == root.index;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            border-radius: Theme.r-sm;
+            background: self.on ? Theme.accent : ta.has-hover ? Theme.inner-hover : Theme.inner-hover.with-alpha(0);
+            animate background { duration: Theme.d-fast; }
+            accessible-role: radio-button;
+            accessible-label: item;
+            accessible-checked: self.on;
+            accessible-action-default => {
+                root.pick(i);
+            }
+            Text {
+                text: item;
+                color: parent.on ? #ffffff : Theme.ink;
+                font-size: Theme.t-body;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    fs.focus();
+                    root.pick(i);
+                }
+            }
+        }
+    }
+}
+
+// A label over one control, always as high as its neighbours.
+export component Stack inherits VerticalLayout {
+    in property <string> label;
+    height: 4.2 * Theme.rem;
+    spacing: 0.3 * Theme.rem;
+    horizontal-stretch: 1;
+    min-width: 3 * Theme.rem;
     preferred-width: 0px;
+    Label {
+        text: root.label;
+        overflow: elide;
+        vertical-alignment: bottom;
+    }
+    @children
+}
+
+// BU or Model: free text, with the names already in use listed below it.
+component NameInput inherits FocusScope {
+    in property <int> level;
+    in-out property <string> text <=> f.text;
+    in property <string> placeholder;
+    callback next();
+    public function focus-field() {
+        f.focus();
+        f.select-all();
+    }
+    public function take(i: int) {
+        root.text = Store.f-hits[i];
+        Store.prog-typed(root.level);
+        Store.prog-hits(-1);
+    }
+    height: Theme.control;
+    horizontal-stretch: 1;
+    property <bool> open: Store.f-hits-level == root.level;
+    capture-key-pressed(e) => {
+        if e.text == Key.DownArrow {
+            if !root.open {
+                Store.prog-hits(root.level);
+            } else if Store.f-hit < Store.f-hits.length - 1 {
+                Store.f-hit += 1;
+            }
+            return accept;
+        }
+        if e.text == Key.UpArrow && root.open {
+            Store.f-hit = max(-1, Store.f-hit - 1);
+            return accept;
+        }
+        if e.text == Key.Escape && root.open {
+            Store.prog-hits(-1);
+            return accept;
+        }
+        reject
+    }
+    f := Input {
+        placeholder: root.placeholder;
+        edited(t) => {
+            Store.prog-typed(root.level);
+        }
+        accepted(t) => {
+            if root.open && Store.f-hit >= 0 {
+                root.take(Store.f-hit);
+            }
+            root.next();
+        }
+        changed has-focus => {
+            if self.has-focus {
+                if root.text == "" {
+                    Store.prog-hits(root.level);
+                }
+            } else if root.open {
+                Store.prog-hits(-1);
+            }
+        }
+    }
 }
 
 export component ProgramPage inherits Rectangle {
-    HorizontalLayout {
-        padding: Theme.pad;
-        spacing: Theme.gap;
-        Card {
-            title: Store.tree-title;
-            hue: Theme.accent;
-            horizontal-stretch: 1;
-            // ---- search + actions
-            HorizontalLayout {
-                spacing: 0.5 * Theme.rem;
-                LineEdit {
-                    horizontal-stretch: 1;
-                    min-width: 10 * Theme.rem;
-                    placeholder-text: "Search BU, Model or Station";
+    property <length> item-h: 2.3 * Theme.rem;
+    property <length> form-w: 28 * Theme.rem;
+    // the table's columns are shares of 110 of the room between the panel's edges and the gaps
+    property <length> col-gap: 0.6 * Theme.rem;
+    property <length> share: (root.width - 2 * Theme.pad - Theme.gap - root.form-w - 4.4 * Theme.rem - 7 * root.col-gap) / 110;
+    // a click beside everything else closes the list of names
+    TouchArea {
+        clicked => {
+            Store.prog-hits(-1);
+        }
+    }
+    Enter {
+        HorizontalLayout {
+            padding: Theme.pad;
+            padding-top: Theme.gap;
+            padding-bottom: Theme.gap;
+            spacing: Theme.gap;
+            Card {
+                horizontal-stretch: 1;
+                // ---- what concerns the whole list
+                HorizontalLayout {
+                    spacing: 0.3 * Theme.rem;
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: Store.tree-title;
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Btn {
+                        text: "Open all";
+                        kind: "quiet";
+                        clicked => {
+                            Store.tree-expand(true);
+                        }
+                    }
+                    Btn {
+                        text: "Close all";
+                        kind: "quiet";
+                        clicked => {
+                            Store.tree-expand(false);
+                        }
+                    }
+                    Btn {
+                        text: "Import";
+                        kind: "quiet";
+                        clicked => {
+                            Store.tree-import();
+                        }
+                    }
+                }
+                Input {
+                    placeholder: "Search BU, Model or Station";
                     text <=> Store.tree-search;
                     edited(t) => {
                         Store.tree-filter(t);
                     }
                 }
-                Btn {
-                    text: "Expand";
-                    clicked => {
-                        Store.tree-expand(true);
-                    }
-                }
-                Btn {
-                    text: "Collapse";
-                    clicked => {
-                        Store.tree-expand(false);
-                    }
-                }
-                Btn {
-                    text: "Import";
-                    clicked => {
-                        Store.tree-import();
-                    }
-                }
-                Btn {
-                    text: "Export";
-                    enabled: Store.tree-ticked > 0;
-                    clicked => {
-                        Store.tree-export();
-                    }
-                }
-                Btn {
-                    text: "Copy to";
-                    enabled: Store.tree-ticked > 0;
-                    clicked => {
-                        Store.tree-copy();
-                    }
-                }
-                Btn {
-                    text: "Delete";
-                    kind: "danger";
-                    enabled: Store.tree-ticked > 0;
-                    clicked => {
-                        Store.tree-delete();
-                    }
-                }
-            }
-            // ---- header
-            HorizontalLayout {
-                height: 1.9 * Theme.rem;
-                padding-left: 0.6 * Theme.rem;
-                padding-right: 1.4 * Theme.rem;
-                spacing: 0.5 * Theme.rem;
-                HorizontalLayout {
-                    horizontal-stretch: 40;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    spacing: 0.5 * Theme.rem;
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    // ---- headings
                     Rectangle {
-                        width: 1.2 * Theme.rem;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Check {
-                            state: Store.tree-all;
-                            toggled => {
-                                Store.tree-check-all();
-                            }
-                        }
-                    }
-                    Cell {
-                        head: true;
-                        text: "BU › MODEL › STATION";
-                    }
-                }
-                Cell { head: true; text: "JIG"; horizontal-stretch: 16; }
-                Cell { head: true; text: "UNIT"; horizontal-stretch: 10; }
-                Cell { head: true; text: "SET"; horizontal-stretch: 9; }
-                Cell { head: true; text: "HI"; horizontal-stretch: 9; }
-                Cell { head: true; text: "LOW"; horizontal-stretch: 9; }
-                Cell { head: true; text: "COUNT"; horizontal-stretch: 9; }
-                Cell { head: true; text: "DRIVERS"; horizontal-stretch: 11; }
-            }
-            Rectangle {
-                height: 1px;
-                background: Theme.line;
-            }
-            ListView {
-                vertical-stretch: 1;
-                for r[i] in Store.tree: Rectangle {
-                    height: 2.4 * Theme.rem;
-                    background: r.current ? Theme.blue-tint : rta.has-hover ? Theme.inner : transparent;
-                    rta := TouchArea {
-                        clicked => {
-                            Store.tree-click(i);
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: 0.6 * Theme.rem;
-                        padding-right: 1.4 * Theme.rem;
-                        spacing: 0.5 * Theme.rem;
+                        height: 2.1 * Theme.rem;
                         HorizontalLayout {
-                            horizontal-stretch: 40;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            spacing: 0.5 * Theme.rem;
-                            Rectangle {
-                                width: r.level * 1.7 * Theme.rem;
-                            }
-                            Rectangle {
-                                width: 1.2 * Theme.rem;
-                                if r.kids: Chevron {
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
-                                    down: r.open;
-                                    tint: Theme.subtle;
+                            padding-left: 0.5 * Theme.rem;
+                            padding-right: 1.3 * Theme.rem;
+                            spacing: root.col-gap;
+                            HorizontalLayout {
+                                width: 33 * root.share;
+                                spacing: 0.5 * Theme.rem;
+                                Rectangle {
+                                    width: 1.2 * Theme.rem;
                                 }
-                                if r.kids: TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        Store.tree-open(i);
+                                VerticalLayout {
+                                    alignment: center;
+                                    Check {
+                                        state: Store.tree-all;
+                                        toggled => {
+                                            Store.tree-check-all();
+                                        }
                                     }
                                 }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Check {
-                                    state: r.state;
-                                    toggled => {
-                                        Store.tree-check(i);
-                                    }
+                                HeadCell {
+                                    horizontal-stretch: 1;
+                                    text: "BU, Model, Station";
                                 }
                             }
-                            Cell {
-                                horizontal-stretch: r.info == "" ? 2 : 1;
-                                text: r.label;
-                                font-weight: r.level < 2 ? 800 : 600;
-                                color: r.level == 0 ? Theme.accent : Theme.ink;
+                            HeadCell { text: "Jig name"; width: 15 * root.share; }
+                            HeadCell { text: "Unit"; width: 8 * root.share; }
+                            HeadCell { text: "Set"; right: true; width: 11 * root.share; }
+                            HeadCell { text: "Hi"; right: true; width: 11 * root.share; }
+                            HeadCell { text: "Low"; right: true; width: 11 * root.share; }
+                            HeadCell { text: "Count"; right: true; width: 7 * root.share; }
+                            HeadCell { text: "Screwdrivers"; right: true; width: 14 * root.share; }
+                        }
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: Theme.line;
+                        }
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for r[i] in Store.tree: Rectangle {
+                            height: 2.4 * Theme.rem;
+                            background: r.current ? Theme.accent-tint : rta.has-hover ? Theme.inner : transparent;
+                            rta := TouchArea {
+                                clicked => {
+                                    Store.tree-click(i);
+                                }
                             }
-                            Cell {
-                                horizontal-stretch: r.info == "" ? 0 : 1;
-                                visible: r.info != "";
-                                text: r.info;
-                                color: Theme.faint;
-                                font-size: 0.8 * Theme.rem;
+                            HorizontalLayout {
+                                padding-left: 0.5 * Theme.rem;
+                                padding-right: 1.3 * Theme.rem;
+                                spacing: root.col-gap;
+                                HorizontalLayout {
+                                    // a BU or Model name may use the empty jig column as well
+                                    width: r.kids ? 48 * root.share + root.col-gap : 33 * root.share;
+                                    spacing: 0.5 * Theme.rem;
+                                    Rectangle {
+                                        width: r.level * 1.4 * Theme.rem;
+                                    }
+                                    Rectangle {
+                                        width: 1.2 * Theme.rem;
+                                        if r.kids: Chevron {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            down: r.open;
+                                            tint: Theme.subtle;
+                                        }
+                                        if r.kids: TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                Store.tree-open(i);
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Check {
+                                            state: r.state;
+                                            toggled => {
+                                                Store.tree-check(i);
+                                            }
+                                        }
+                                    }
+                                    BodyCell {
+                                        horizontal-stretch: 1;
+                                        text: r.label;
+                                        strong: r.level < 2;
+                                    }
+                                }
+                                // a BU or Model row has no values: how much is under it stands there
+                                if r.kids: BodyCell { text: r.info; tone: "faint"; width: 62 * root.share + 5 * root.col-gap; }
+                                if !r.kids: BodyCell { text: r.jig; width: 15 * root.share; }
+                                if !r.kids: BodyCell { text: r.unit; width: 8 * root.share; }
+                                if !r.kids: BodyCell { text: r.set; right: true; width: 11 * root.share; }
+                                if !r.kids: BodyCell { text: r.hi; right: true; width: 11 * root.share; }
+                                if !r.kids: BodyCell { text: r.low; right: true; width: 11 * root.share; }
+                                if !r.kids: BodyCell { text: r.count; right: true; width: 7 * root.share; }
+                                if !r.kids: BodyCell { text: r.drivers; right: true; width: 14 * root.share; }
+                            }
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: Theme.line-soft;
                             }
                         }
-                        Cell { text: r.jig; horizontal-stretch: 16; }
-                        Cell { text: r.unit; horizontal-stretch: 10; }
-                        Cell { text: r.set; horizontal-stretch: 9; }
-                        Cell { text: r.hi; horizontal-stretch: 9; }
-                        Cell { text: r.low; horizontal-stretch: 9; }
-                        Cell { text: r.count; horizontal-stretch: 9; }
-                        Cell { text: r.drivers; horizontal-stretch: 11; }
                     }
-                    Rectangle {
-                        y: parent.height - 1px;
-                        height: 1px;
-                        background: Theme.line-soft;
+                    if Store.tree.length == 0: Text {
+                        height: 4 * Theme.rem;
+                        text: Store.tree-search != "" ? "Nothing matches the search" : "No programs yet · fill in the form and press Save";
+                        color: Theme.faint;
+                        font-size: Theme.t-body;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                // ---- what is done with the ticked programs
+                bar := Rectangle {
+                    property <bool> up: Store.tree-ticked > 0;
+                    height: self.up ? 3.65 * Theme.rem : 0px;
+                    animate height { duration: Theme.d-move; easing: ease-out; }
+                    border-radius: Theme.r-md;
+                    background: Theme.accent-tint;
+                    clip: true;
+                    if bar.up: HorizontalLayout {
+                        y: 0;
+                        height: 3.65 * Theme.rem;
+                        padding: 0.5 * Theme.rem;
+                        padding-left: 0.9 * Theme.rem;
+                        spacing: 0.4 * Theme.rem;
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: Store.tree-ticked-text;
+                            color: Theme.accent-ink;
+                            font-size: Theme.t-body;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Btn {
+                            text: "Untick";
+                            kind: "quiet";
+                            clicked => {
+                                Store.tree-untick();
+                            }
+                        }
+                        Btn {
+                            text: "Delete";
+                            kind: "quiet-danger";
+                            clicked => {
+                                Store.tree-delete();
+                            }
+                        }
+                        Btn {
+                            text: "Export";
+                            clicked => {
+                                Store.tree-export();
+                            }
+                        }
+                        Btn {
+                            text: "Copy to";
+                            clicked => {
+                                Store.tree-copy();
+                            }
+                        }
                     }
                 }
             }
-            if Store.tree.length == 0: Text {
-                text: Store.tree-search != "" ? "Nothing matches the search" : "No programs yet · fill in the form on the right and press Save";
-                color: Theme.faint;
-                horizontal-alignment: center;
-            }
-        }
-        Card {
-            title: Store.prog-sel >= 0 ? "EDIT PROGRAM" : "NEW PROGRAM";
-            hue: Theme.orange;
-            width: 25 * Theme.rem;
-            Field {
-                label: "BU";
-                text <=> Store.f-bu;
-                placeholder: "e.g. CISCO";
-            }
-            Field {
-                label: "MODEL";
-                text <=> Store.f-model;
-            }
-            Field {
-                label: "STATION";
-                text <=> Store.f-station;
-            }
-            Field {
-                label: "JIG NAME";
-                text <=> Store.f-jig;
-            }
-            XCombo {
-                label: "TORQUE UNIT";
-                model: Store.units;
-                index <=> Store.f-unit;
-            }
-            HorizontalLayout {
-                spacing: 0.5 * Theme.rem;
-                XField { label: "SET TORQUE"; text <=> Store.f-set; }
-                XField { label: "HI TORQUE"; text <=> Store.f-max; }
-                XField { label: "LOW TORQUE"; text <=> Store.f-low; }
-            }
-            HorizontalLayout {
-                spacing: 0.5 * Theme.rem;
-                XCombo { label: "NO. OF COUNT"; model: ["1", "2", "3", "4", "5"]; index <=> Store.f-count; }
-                XCombo { label: "NO. OF SCREWDRIVER"; model: ["1", "2", "3"]; index <=> Store.f-drivers; }
-            }
-            Note {
-                text: Store.prog-note;
-                tone: Store.prog-note-tone;
-            }
-            Rectangle {
-                vertical-stretch: 1;
-            }
-            HorizontalLayout {
-                spacing: 0.5 * Theme.rem;
-                Btn {
-                    text: "New";
-                    clicked => {
-                        Store.prog-new();
+            // ---- one program
+            Card {
+                width: root.form-w;
+                HorizontalLayout {
+                    spacing: 0.2 * Theme.rem;
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: Store.prog-sel >= 0 ? "Edit program" : "New program";
+                        font-size: Theme.t-title;
+                        font-weight: 600;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if Store.prog-sel >= 0: Btn {
+                        text: "Delete";
+                        kind: "quiet-danger";
+                        clicked => {
+                            Store.prog-delete();
+                        }
+                    }
+                    if Store.prog-sel >= 0: Btn {
+                        text: "Duplicate";
+                        kind: "quiet";
+                        clicked => {
+                            Store.prog-duplicate();
+                        }
+                    }
+                    Btn {
+                        text: Store.prog-sel >= 0 ? "New" : "Clear";
+                        kind: "quiet";
+                        clicked => {
+                            Store.prog-new();
+                        }
                     }
                 }
-                Btn {
-                    text: "Delete";
-                    kind: "danger";
-                    enabled: Store.prog-sel >= 0;
-                    clicked => {
-                        Store.prog-delete();
+                Row {
+                    label: "BU";
+                    bu := NameInput {
+                        level: 0;
+                        text <=> Store.f-bu;
+                        placeholder: "e.g. CISCO";
+                        next => {
+                            md.focus-field();
+                        }
+                    }
+                }
+                Row {
+                    label: "Model";
+                    md := NameInput {
+                        level: 1;
+                        text <=> Store.f-model;
+                        next => {
+                            stn.focus();
+                        }
+                    }
+                }
+                Row {
+                    label: "Station";
+                    stn := Input {
+                        text <=> Store.f-station;
+                        edited(t) => {
+                            Store.prog-typed(2);
+                        }
+                        accepted(t) => {
+                            jig.focus();
+                            jig.select-all();
+                        }
+                    }
+                }
+                Row {
+                    label: "Jig name";
+                    jig := Input {
+                        text <=> Store.f-jig;
+                        edited(t) => {
+                            Store.prog-typed(3);
+                        }
+                        accepted(t) => {
+                            unit.focus();
+                        }
+                    }
+                }
+                Row {
+                    label: "Torque unit";
+                    FocusScope {
+                        height: Theme.control;
+                        // Enter goes on, as in every other box; Space or a click opens the list
+                        capture-key-pressed(e) => {
+                            if e.text == Key.Return {
+                                set.focus();
+                                set.select-all();
+                                return accept;
+                            }
+                            reject
+                        }
+                        unit := Combo {
+                            model: Store.units;
+                            index <=> Store.f-unit;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 0.6 * Theme.rem;
+                    Stack {
+                        label: "Set torque";
+                        set := Input {
+                            preferred-width: 0px;
+                            right: true;
+                            text <=> Store.f-set;
+                            accepted(t) => {
+                                hi.focus();
+                                hi.select-all();
+                            }
+                        }
+                    }
+                    Stack {
+                        label: "Hi torque";
+                        hi := Input {
+                            preferred-width: 0px;
+                            right: true;
+                            text <=> Store.f-max;
+                            accepted(t) => {
+                                low.focus();
+                                low.select-all();
+                            }
+                        }
+                    }
+                    Stack {
+                        label: "Low torque";
+                        low := Input {
+                            preferred-width: 0px;
+                            right: true;
+                            text <=> Store.f-low;
+                            accepted(t) => {
+                                count.focus();
+                            }
+                        }
+                    }
+                }
+                Row {
+                    label: "No. of count";
+                    count := Choice {
+                        items: ["1", "2", "3", "4", "5"];
+                        index <=> Store.f-count;
+                        accepted => {
+                            drivers.focus();
+                        }
+                    }
+                }
+                Row {
+                    label: "Screwdrivers";
+                    drivers := Choice {
+                        items: ["1", "2", "3"];
+                        index <=> Store.f-drivers;
+                        accepted => {
+                            Store.prog-save();
+                        }
                     }
                 }
                 Rectangle {
-                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
                 }
-                Btn {
-                    text: "Save";
-                    kind: "primary";
-                    clicked => {
-                        Store.prog-save();
+                Note {
+                    text: Store.prog-note;
+                    tone: Store.prog-note-tone;
+                }
+                HorizontalLayout {
+                    spacing: 0.6 * Theme.rem;
+                    Btn {
+                        horizontal-stretch: 1;
+                        text: "Save and add another";
+                        clicked => {
+                            Store.prog-save-another();
+                        }
+                    }
+                    Btn {
+                        horizontal-stretch: 1;
+                        text: "Save";
+                        kind: "primary";
+                        clicked => {
+                            Store.prog-save();
+                        }
                     }
                 }
             }
+        }
+    }
+    // ---- the names in use, under BU or Model
+    if Store.f-hits-level >= 0: Rectangle {
+        property <bool> first: Store.f-hits-level == 0;
+        x: (self.first ? bu.absolute-position.x : md.absolute-position.x) - root.absolute-position.x;
+        y: (self.first ? bu.absolute-position.y : md.absolute-position.y) - root.absolute-position.y + Theme.control + 4px;
+        width: self.first ? bu.width : md.width;
+        height: min(6.5, Store.f-hits.length) * root.item-h + 0.6 * Theme.rem;
+        background: Theme.surface;
+        border-radius: Theme.r-md;
+        border-width: 1px;
+        border-color: Theme.line;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #17191c2e;
+        TouchArea { }
+        ListView {
+            x: 0.3 * Theme.rem;
+            y: 0.3 * Theme.rem;
+            width: parent.width - 0.6 * Theme.rem;
+            height: parent.height - 0.6 * Theme.rem;
+            property <int> hit: Store.f-hit;
+            // the arrow keys keep their choice in sight
+            changed hit => {
+                if self.hit >= 0 {
+                    self.content-y = min(-max(0px, (self.hit + 1) * root.item-h - self.height), max(self.content-y, -self.hit * root.item-h));
+                }
+            }
+            for name[i] in Store.f-hits: Rectangle {
+                height: root.item-h;
+                border-radius: Theme.r-sm;
+                background: i == Store.f-hit ? Theme.accent-tint : hta.has-hover ? Theme.inner : transparent;
+                Text {
+                    x: 0.5 * Theme.rem;
+                    width: parent.width - 1 * Theme.rem;
+                    height: parent.height;
+                    text: name;
+                    color: Theme.ink;
+                    font-size: Theme.t-body;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                hta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if Store.f-hits-level == 0 {
+                            bu.take(i);
+                            md.focus-field();
+                        } else {
+                            md.take(i);
+                            stn.focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    property <int> go: Store.f-focus;
+    changed go => {
+        if Store.f-focus-slot == 0 {
+            bu.focus-field();
+        } else {
+            stn.focus();
         }
     }
 }

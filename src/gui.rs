@@ -1475,13 +1475,10 @@ impl State {
         st.set_tree(model(rows));
         st.set_tree_all(state_of(&visible, &self.ticked));
         st.set_tree_ticked(self.ticked.len() as i32);
-        let shown = if searching { format!(" · {} match", visible.len()) } else { String::new() };
-        st.set_tree_title(ss(format!(
-            "PROGRAMS · {} SAVED{}{}",
-            self.programs.len(),
-            shown,
-            if self.ticked.is_empty() { String::new() } else { format!(" · {} TICKED", self.ticked.len()) }
-        )));
+        let hidden = self.ticked.iter().filter(|i| !visible.contains(i)).count();
+        st.set_tree_ticked_text(ss(format!("{} ticked{}", self.ticked.len(), if hidden > 0 { format!(" · {} not shown", hidden) } else { String::new() })));
+        let shown = if searching { format!(" · {} shown", visible.len()) } else { String::new() };
+        st.set_tree_title(ss(format!("Programs · {} saved{}", self.programs.len(), shown)));
     }
 
     /// The programs under a tree row (only those the search shows).
@@ -1858,6 +1855,7 @@ impl State {
     fn prog_save(&mut self) -> Option<String> {
         let ui = self.ui()?;
         let st = ui.global::<Store>();
+        self.prog_hits(-1);
         let f = self.prog_form();
         let num = |s: &str| forms::number(s).unwrap_or(f64::NAN);
         let p = Program {
@@ -2179,7 +2177,11 @@ impl State {
         }
         self.forms.dummy_filled = true;
         self.x_calc();
-        self.x_note("Filled from Live · change any value, then Generate XML", "info");
+        if self.program().is_some() {
+            self.x_note("Filled from Live · change any value, then Generate XML", "info");
+        } else {
+            self.x_note("No station is picked on Live · type the values, then Generate XML", "wait");
+        }
     }
 
     /// Average, status, shift and shift date from what is typed; those edited by hand stay.
@@ -2707,6 +2709,10 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     on!(on_tree_open, |s, i| s.tree_open(i));
     on!(on_tree_click, |s, i| s.tree_click(i));
     on!(on_tree_check_all, |s| s.tree_check_all());
+    on!(on_tree_untick, |s| {
+        s.ticked.clear();
+        s.show_programs();
+    });
     on!(on_tree_expand, |s, open| s.tree_expand(open));
     on!(on_tree_delete, |s| s.tree_delete_ask());
     on!(on_tree_copy, |s| s.tree_copy_ask());

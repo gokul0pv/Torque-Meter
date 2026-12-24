@@ -192,6 +192,9 @@ export global Store {
     callback tree-open(int);
     callback tree-click(int);
     callback tree-check-all();
+    // "3 ticked", for the bar under the list
+    in property <string> tree-ticked-text;
+    callback tree-untick();
     callback tree-expand(bool);
     callback tree-delete();
     callback tree-copy();
