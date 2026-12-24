@@ -2462,12 +2462,10 @@ fn key_guide(k: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-pub fn run(force_demo: bool) -> Result<(), String> {
-    let ui = App::new().map_err(|e| e.to_string())?;
-    let mut cfg = Settings::load();
-    if force_demo {
-        cfg.demo = true;
-    }
+/// The state behind the window and every callback, with the programs and history of `cfg` loaded.
+/// No meter link and no timer yet: `run` starts them, tests feed the state themselves. Also returns
+/// why the programs could not be loaded.
+fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
     let data: PathBuf = cfg.data();
     let _ = std::fs::create_dir_all(&data);
     let (programs, load_error) = match programs::load(&data) {
@@ -2617,6 +2615,23 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     on!(on_x_generate, |s| s.x_generate());
     on!(on_logout, |s| s.logout());
 
+    {
+        let mut s = shared.borrow_mut();
+        s.show_programs();
+        s.prog_new();
+        s.resolve(false);
+    }
+    (shared, load_error)
+}
+
+pub fn run(force_demo: bool) -> Result<(), String> {
+    let ui = App::new().map_err(|e| e.to_string())?;
+    let mut cfg = Settings::load();
+    if force_demo {
+        cfg.demo = true;
+    }
+    let (shared, load_error) = build(&ui, cfg);
+
     // page changes come from Slint (tabs): fill the new screen
     {
         let sh = shared.clone();
@@ -2642,9 +2657,6 @@ pub fn run(force_demo: bool) -> Result<(), String> {
 
     {
         let mut s = shared.borrow_mut();
-        s.show_programs();
-        s.prog_new();
-        s.resolve(false);
         s.start_link();
         s.show_analyse();
         s.page_opened();
