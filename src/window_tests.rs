@@ -844,18 +844,23 @@ impl Win {
 #[test]
 fn renaming_the_station_picked_on_live_keeps_the_pick() {
     let (w, _dir) = Win::with("rename", &[prog("P1", "J1", 1, 1), prog("P2", "J2", 2, 1), prog("P3", "J3", 3, 1)]);
-    w.station("P2");
-    w.page("program");
-    w.st().invoke_tree_click(w.row("P2"));
-    w.fill_program(&Program { bu: "NEW BU".into(), model: "NEW MODEL".into(), ..prog("P2 NEW", "J2", 2, 1) });
-    w.st().invoke_prog_save();
-    w.page("live");
     let picked = |w: &Win| [w.st().get_bu_text(), w.st().get_model_text(), w.st().get_station_text(), w.st().get_jig_text()].map(String::from);
-    assert_eq!(picked(&w), ["NEW BU", "NEW MODEL", "P2 NEW", "J2"]);
+    w.station("P2");
+    // the station alone (others of its model stay, so nothing picks itself), then BU and Model
+    for (old, new) in [("P2", ["CISCO", "FIC30480", "P2 NEW"]), ("P2 NEW", ["OTHER BU", "OTHER MODEL", "P2 NEW"])] {
+        w.page("program");
+        if w.st().get_f_station() != old {
+            w.st().invoke_tree_click(w.row(old));
+        }
+        w.fill_program(&Program { bu: new[0].into(), model: new[1].into(), ..prog(new[2], "J2", 2, 1) });
+        w.st().invoke_prog_save();
+        w.page("live");
+        let want = [new[0], new[1], new[2], "J2"];
+        assert_eq!(picked(&w), want);
+        assert_eq!(picked(&Win::open(w.s.borrow().cfg.clone())), want, "after a restart");
+    }
     w.cycle(&names("A", 2), &["8.0"]);
     assert_eq!(w.last().station, "P2 NEW");
-    let again = Win::open(w.s.borrow().cfg.clone());
-    assert_eq!(picked(&again), ["NEW BU", "NEW MODEL", "P2 NEW", "J2"], "after a restart");
 }
 
 #[test]
@@ -1043,25 +1048,24 @@ fn the_meters_drop_downs_follow_the_settings() {
 
 #[test]
 fn the_shift_drop_down_follows_undo_and_save() {
-    let (w, _dir) = Win::with("shift_drop_down", &[]);
+    let dir = folder("shift_drop_down");
+    let mut cfg = settings(&dir);
+    cfg.shift.manual = true;
+    let w = Win::open(cfg);
     let pick = |w: &Win| w.st().get_s_shift_pick();
     w.page("settings");
-    w.st().set_s_shift_manual(true);
-    w.pump();
     w.tab_to("the shift", pick);
     assert!(pick(&w) == 1 && w.st().get_s_changed());
     w.st().invoke_s_reload();
     w.pump();
     assert!(pick(&w) == 0 && !w.st().get_s_changed(), "undone");
-    w.st().set_s_shift_manual(true);
-    w.pump();
-    w.tab_to("the shift", pick);
-    assert_eq!(pick(&w), 1);
+    w.down();
+    assert_eq!(pick(&w), 1, "the drop-down was undone too");
     w.save_settings();
     assert_eq!(w.s.borrow().cfg.shift.manual_shift, "B");
     w.page("live");
     w.page("settings");
-    assert!(pick(&w) == 1 && w.st().get_s_shift_manual() && !w.st().get_s_changed());
+    assert!(pick(&w) == 1 && !w.st().get_s_changed(), "after coming back");
     w.tab_to("the shift", pick);
     assert_eq!(pick(&w), 2);
 }
