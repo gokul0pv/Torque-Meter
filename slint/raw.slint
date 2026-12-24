@@ -1,112 +1,89 @@
-// Raw (engineer): every line the meter sent, decoded and as bytes, newest first.
+// Raw lines (the other view of the Torque Meter tab): every line the meter sent, decoded and as
+// bytes, newest first.
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Store, LineData } from "store.slint";
-import { Card, Btn } from "widgets.slint";
+import { Store } from "store.slint";
+import { Card, Btn, HeadCell, BodyCell, RowLine } from "widgets.slint";
 
-export component RawPage inherits Rectangle {
-    VerticalLayout {
-        padding: Theme.pad;
-        spacing: Theme.gap;
-        HorizontalLayout {
-            spacing: 0.6 * Theme.rem;
+export component RawLines inherits Card {
+    HorizontalLayout {
+        spacing: 0.6 * Theme.rem;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 0.15 * Theme.rem;
             Text {
-                horizontal-stretch: 1;
-                text: Store.raw-note;
-                color: Theme.subtle;
-                font-size: 0.88 * Theme.rem;
-                vertical-alignment: center;
+                text: "Meter lines, newest first";
+                font-size: Theme.t-title;
+                font-weight: 600;
+                color: Theme.ink;
                 overflow: elide;
             }
-            Btn {
-                text: Store.raw-paused ? "Resume" : "Pause";
-                kind: Store.raw-paused ? "primary" : "plain";
-                clicked => {
-                    Store.raw-paused = !Store.raw-paused;
-                }
-            }
-            Btn {
-                text: "Clear";
-                clicked => {
-                    Store.raw-clear();
-                }
-            }
-            Btn {
-                text: "Log folder";
-                clicked => {
-                    Store.open-logs();
-                }
+            Text {
+                text: Store.raw-note;
+                font-size: Theme.t-small;
+                color: Theme.faint;
+                overflow: elide;
             }
         }
-        list := Card {
-            title: "METER LINES · NEWEST FIRST";
-            hue: Theme.teal;
-            vertical-stretch: 1;
-            HorizontalLayout {
-                height: 1.6 * Theme.rem;
-                padding-left: 0.6 * Theme.rem;
-                for h[i] in ["TIME", "KIND", "DECODED", "BYTES (HEX)"]: Text {
-                    horizontal-stretch: i == 0 ? 12 : i == 1 ? 10 : i == 2 ? 34 : 44;
-                    min-width: 0px;
-                    preferred-width: 0px;
-                    text: h;
-                    font-size: 0.75 * Theme.rem;
-                    font-weight: 700;
-                    color: Theme.faint;
-                    vertical-alignment: center;
-                }
+        Btn {
+            text: Store.raw-paused ? "Resume" : "Pause";
+            kind: Store.raw-paused ? "primary" : "plain";
+            clicked => {
+                Store.raw-paused = !Store.raw-paused;
             }
+        }
+        Btn {
+            text: "Clear";
+            clicked => {
+                Store.raw-clear();
+            }
+        }
+        Btn {
+            text: "Log folder";
+            clicked => {
+                Store.open-logs();
+            }
+        }
+    }
+    VerticalLayout {
+        vertical-stretch: 1;
+        RowLine {
+            height: 2 * Theme.rem;
+            HorizontalLayout {
+                padding-right: 1 * Theme.rem;
+                spacing: 1 * Theme.rem;
+                HeadCell { text: "Time"; horizontal-stretch: 11; }
+                HeadCell { text: "Kind"; horizontal-stretch: 9; }
+                HeadCell { text: "Decoded"; horizontal-stretch: 36; }
+                HeadCell { text: "Bytes (hex)"; horizontal-stretch: 44; }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
             ListView {
-                vertical-stretch: 1;
-                for l in Store.raw: Rectangle {
-                    height: 1.75 * Theme.rem;
+                width: parent.width;
+                height: parent.height;
+                for l in Store.raw: RowLine {
+                    height: 2.1 * Theme.rem;
                     HorizontalLayout {
-                        padding-left: 0.6 * Theme.rem;
-                        Text {
-                            horizontal-stretch: 12;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            text: l.time;
-                            font-family: Theme.mono;
-                            font-size: 0.82 * Theme.rem;
-                            color: Theme.faint;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            horizontal-stretch: 10;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            text: l.kind;
-                            font-size: 0.82 * Theme.rem;
-                            font-weight: 700;
-                            color: Theme.tone(l.tone);
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            horizontal-stretch: 34;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            text: l.text;
-                            font-family: Theme.mono;
-                            font-size: 0.82 * Theme.rem;
-                            color: Theme.ink;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        Text {
-                            horizontal-stretch: 44;
-                            min-width: 0px;
-                            preferred-width: 0px;
-                            text: l.hex;
-                            font-family: Theme.mono;
-                            font-size: 0.75 * Theme.rem;
-                            color: Theme.faint;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
+                        padding-right: 1 * Theme.rem;
+                        spacing: 1 * Theme.rem;
+                        BodyCell { text: l.time; tone: "faint"; horizontal-stretch: 11; }
+                        BodyCell { text: l.kind; tone: l.tone; strong: true; horizontal-stretch: 9; }
+                        BodyCell { text: l.text; font-family: Theme.mono; font-size: Theme.t-small; horizontal-stretch: 36; }
+                        BodyCell { text: l.hex; tone: "faint"; font-family: Theme.mono; font-size: Theme.t-small; horizontal-stretch: 44; }
                     }
                 }
+            }
+            if Store.raw.length == 0: Text {
+                y: 0.8 * Theme.rem;
+                x: 0;
+                width: parent.width;
+                text: "No lines yet.";
+                font-size: Theme.t-body;
+                color: Theme.faint;
             }
         }
     }

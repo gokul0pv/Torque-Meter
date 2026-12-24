@@ -10,12 +10,12 @@
 mod charts;
 mod config;
 mod cycle;
-mod forms;
 mod frame;
 mod gui;
 mod history;
 mod meter;
 mod programs;
+mod screens;
 mod shift;
 mod sn;
 mod units;

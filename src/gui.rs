@@ -17,11 +17,11 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, Vec
 use crate::charts::{self, Limits, Scene};
 use crate::config::{Direction, Settings};
 use crate::cycle::{judge, mean2, round2, Cycle, Outcome};
-use crate::forms::{self, SettingsForm};
 use crate::frame;
 use crate::history::{self, Record};
 use crate::meter::{self, Event, Link, LinkConfig, PortInfo, Tone};
 use crate::programs::{self, Program};
+use crate::screens::{self, SettingsForm};
 use crate::shift;
 use crate::sn::{self, Entry, Problem};
 use crate::units::{convert, Unit};
@@ -471,13 +471,12 @@ impl State {
         self.raw_dirty = false;
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        if !forms::raw_on_screen(st.get_page().as_str(), st.get_m_raw()) {
+        if !screens::raw_on_screen(st.get_page().as_str(), st.get_m_raw()) {
             return;
         }
         st.set_raw(model(self.raw.iter().cloned().collect()));
         st.set_raw_note(ss(format!(
-            "{} · {} · {} lines since start · log: {}",
-            self.link_text,
+            "{} · {} lines since start · log: {}",
             meter::FRAMING,
             self.frames,
             self.cfg.data().join("logs").display()
@@ -1280,7 +1279,7 @@ impl State {
     fn show_analyse(&mut self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        let keys = forms::stations(self.programs.iter().map(|p| p.title()), self.history.iter().map(|r| r.key()));
+        let keys = screens::stations(self.programs.iter().map(|p| p.title()), self.history.iter().map(|r| r.key()));
         if !keys.contains(&self.a_key) {
             self.a_key = self.history.last().map(|r| r.key()).or_else(|| keys.first().cloned()).unwrap_or_default();
         }
@@ -1300,7 +1299,7 @@ impl State {
             .map(|p| Limits { low: p.low, max: p.max, set: p.set })
             .or_else(|| recs.last().map(|r| Limits { low: r.low, max: r.max, set: r.set }));
         let unit = self.programs.iter().find(|p| p.title() == self.a_key).map(|p| p.unit).or(recs.last().map(|r| r.unit));
-        let in_unit: Vec<(Vec<f64>, f64)> = recs.iter().map(|r| forms::in_unit(r, unit.unwrap_or(r.unit))).collect();
+        let in_unit: Vec<(Vec<f64>, f64)> = recs.iter().map(|r| screens::in_unit(r, unit.unwrap_or(r.unit))).collect();
         let readings: Vec<f64> = in_unit.iter().flat_map(|(v, _)| v.iter().copied()).collect();
         let aves: Vec<f64> = in_unit.iter().map(|(_, ave)| *ave).collect();
         let ok = recs.iter().filter(|r| r.ok).count();
@@ -1316,16 +1315,16 @@ impl State {
             None => "",
         };
         st.set_a_stats(model(vec![
-            fact("CYCLES", recs.len().to_string(), ""),
-            fact("OK", ok.to_string(), "ok"),
+            fact("Cycles", recs.len().to_string(), ""),
+            fact("OK", ok.to_string(), if ok > 0 { "ok" } else { "" }),
             fact("NG", ng.to_string(), if ng > 0 { "ng" } else { "" }),
             fact("OK %", if recs.is_empty() { "—".into() } else { format!("{:.1}", ok as f64 * 100.0 / recs.len() as f64) }, ""),
-            fact("MEAN AVE", num(sa.mean, sa.n), ""),
-            fact("σ READINGS", if s.n > 1 { format!("{:.3}", s.sd) } else { "—".into() }, ""),
-            fact("CP · READINGS", opt(s.cp), ""),
-            fact("CPK · READINGS", opt(s.cpk), cpk_tone),
-            fact("LOWEST", num(s.min, s.n), ""),
-            fact("HIGHEST", num(s.max, s.n), ""),
+            fact("Mean average", num(sa.mean, sa.n), ""),
+            fact("σ of readings", if s.n > 1 { format!("{:.3}", s.sd) } else { "—".into() }, ""),
+            fact("Cp", opt(s.cp), ""),
+            fact("Cpk", opt(s.cpk), cpk_tone),
+            fact("Lowest", num(s.min, s.n), ""),
+            fact("Highest", num(s.max, s.n), ""),
         ]));
         st.set_a_note(ss(match unit {
             Some(u) => format!("{} readings · values in {}", readings.len(), u.label()),
@@ -1353,12 +1352,14 @@ impl State {
             .map(|r| HistRow {
                 time: ss(r.time.format("%Y-%m-%d %H:%M:%S").to_string()),
                 program: ss(r.key()),
-                boxes: ss(r.values.iter().map(|v| format!("{:.2}", v)).collect::<Vec<_>>().join("  ")),
+                values: model((0..5).map(|i| ss(r.values.get(i).map(|v| format!("{:.2}", v)).unwrap_or_default())).collect()),
                 ave: ss(format!("{:.2}", r.ave)),
                 unit: ss(r.unit.label()),
                 status: ss(if r.ok { "OK" } else { "NG" }),
                 ok: r.ok,
                 xml: ss(&r.xml),
+                jig: ss(&r.jig),
+                sns: ss(r.sns.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ")),
             })
             .collect();
         st.set_history(model(rows));
@@ -1367,7 +1368,7 @@ impl State {
     /// Opens (or narrows) the list under the station search.
     fn a_search(&mut self, text: &str) {
         self.a_open = true;
-        self.a_hits = forms::search(&self.a_keys, &self.a_key, text);
+        self.a_hits = screens::search(&self.a_keys, &self.a_key, text);
         if let Some(ui) = self.ui() {
             let st = ui.global::<Store>();
             st.set_a_items(model(self.a_hits.iter().map(ss).collect()));

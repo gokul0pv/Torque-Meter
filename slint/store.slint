@@ -94,12 +94,15 @@ export struct TreeRow {
 export struct HistRow {
     time: string,
     program: string,
-    boxes: string,
+    // 1st to 5th torque, "" where the program has fewer
+    values: [string],
     ave: string,
     unit: string,
     status: string,
     ok: bool,
     xml: string,
+    jig: string,
+    sns: string,
 }
 
 export struct LineData {
