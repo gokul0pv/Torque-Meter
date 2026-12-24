@@ -17,6 +17,24 @@ pub struct Stroke {
     pub width: f32,
 }
 
+impl Stroke {
+    /// The box the line needs in whole pixels (x, y, w, h), its thickness included.
+    pub fn bounds(&self) -> [f32; 4] {
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let numbers = self.path.split(|c: char| c == ' ' || c.is_ascii_alphabetic()).filter_map(|t| t.parse::<f32>().ok());
+        for (i, v) in numbers.enumerate() {
+            b[i % 2] = b[i % 2].min(v);
+            b[2 + i % 2] = b[2 + i % 2].max(v);
+        }
+        if b[0] > b[2] || b[1] > b[3] {
+            return [0.0; 4];
+        }
+        let edge = self.width / 2.0 + 1.0;
+        let (x, y) = ((b[0] - edge).floor(), (b[1] - edge).floor());
+        [x, y, (b[2] + edge).ceil() - x, (b[3] + edge).ceil() - y]
+    }
+}
+
 pub struct Label {
     pub x: f32,
     pub y: f32,
@@ -199,11 +217,8 @@ fn spread_margin_labels(sc: &mut Scene, x: f32, gap: f32, floor: f32) {
     }
 }
 
-/// A path that draws nothing.
-pub const NOTHING: &str = "M 0 0";
-
 fn empty(note: &str) -> Scene {
-    Scene { grid: NOTHING.into(), empty: Some(note.into()), ..Default::default() }
+    Scene { empty: Some(note.into()), ..Default::default() }
 }
 
 /// A run of values (cycle averages) with OK/NG dots and the limit band.
@@ -302,11 +317,11 @@ pub fn live(w: f32, h: f32, font: f32, values: &[f64], oks: &[bool], times: &[Da
     }
     let under = gap + tiers as f32 * tier_h;
     let f = Frame::with_margins(w, h, (-0.5, n as f64 - 0.5), y_range(values, lim), left, right, under);
-    let mut base = Scene { grid: NOTHING.into(), ..Default::default() };
+    let mut base = Scene::default();
     limits(&mut base, &f, lim, true);
     spread_margin_labels(&mut base, f.right() + GAP, line_h.max(13.0), f.bottom());
 
-    let mut run = Scene { grid: NOTHING.into(), ..Default::default() };
+    let mut run = Scene::default();
     let pts: Vec<(f32, f32)> = values.iter().enumerate().map(|(i, v)| (f.px(i as f64), f.py(*v))).collect();
     let path = format!("M {:.1} {:.2} {}", pts[0].0, pts[0].1, curve(&pts));
     if n > 1 {
@@ -507,6 +522,14 @@ mod tests {
         let s = stats(&[8.0, 8.2, 7.8], lim);
         assert!((s.mean - 8.0).abs() < 1e-9);
         assert!(s.cpk.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn a_line_knows_its_box() {
+        let s = |path: &str| Stroke { path: path.into(), color: INK, width: 2.0 }.bounds();
+        assert_eq!(s("M 10.4 20.0 L 30.0 20.0 M 40.0 20.0 L 50.2 20.0 "), [8.0, 18.0, 45.0, 4.0]);
+        assert_eq!(s("M 5.0 9.00 C 7.0 9.00 9.0 -3.50 11.0 4.00 "), [3.0, -6.0, 10.0, 17.0]);
+        assert_eq!(s(""), [0.0; 4]);
     }
 
     #[test]

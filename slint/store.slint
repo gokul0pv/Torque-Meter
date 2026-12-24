@@ -22,6 +22,11 @@ export struct Series {
     path: string,
     color: color,
     width: length,
+    // the box the line needs: a path costs as much to draw as its box is big
+    x: length,
+    y: length,
+    w: length,
+    h: length,
 }
 
 export struct Dot {
@@ -171,6 +176,8 @@ export global Store {
     in property <string> today-ng;
     // XML files are off or do not get through ("": all is well)
     in property <string> xml-note;
+    in property <bool> can-undo;
+    in property <bool> can-reset;
     callback reset-cycle();
     callback undo-box();
 

@@ -3,15 +3,20 @@
 import { Theme } from "theme.slint";
 import { Store, ChartData } from "store.slint";
 
+// A path drawn in the chart's own pixels; the box may be a part of the chart.
 component Layer inherits Path {
-    in property <length> w;
-    in property <length> h;
-    x: 0;
-    y: 0;
-    width: w;
-    height: h;
-    viewbox-width: max(w / 1px, 1);
-    viewbox-height: max(h / 1px, 1);
+    in property <length> bx;
+    in property <length> by;
+    in property <length> bw;
+    in property <length> bh;
+    x: bx;
+    y: by;
+    width: bw;
+    height: bh;
+    viewbox-x: bx / 1px;
+    viewbox-y: by / 1px;
+    viewbox-width: max(bw / 1px, 1);
+    viewbox-height: max(bh / 1px, 1);
     fit: fill;
 }
 
@@ -32,16 +37,16 @@ component Plot inherits Rectangle {
         border-radius: 6px;
         background: #f0f7f2;
     }
-    Layer {
-        w: root.w;
-        h: root.h;
+    if root.data.grid != "": Layer {
+        bw: root.w;
+        bh: root.h;
         commands: root.data.grid;
         stroke: Theme.line-soft;
         stroke-width: 1px;
     }
     if root.data.fill != "": Layer {
-        w: root.w;
-        h: root.h;
+        bw: root.w;
+        bh: root.h;
         commands: root.data.fill;
         fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.28) 0%, Theme.accent.with-alpha(0) 85%);
     }
@@ -54,8 +59,10 @@ component Plot inherits Rectangle {
         background: b.color;
     }
     for s in root.data.series: Layer {
-        w: root.w;
-        h: root.h;
+        bx: s.x;
+        by: s.y;
+        bw: s.w;
+        bh: s.h;
         commands: s.path;
         stroke: s.color;
         stroke-width: s.width;
