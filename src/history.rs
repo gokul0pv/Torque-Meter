@@ -1,7 +1,7 @@
 //! Every finished cycle (OK and NG) goes into a monthly CSV in the data folder:
 //! history/history_YYYY-MM.csv. The Analyse screen and the Live trend read them back.
 
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
@@ -155,11 +155,13 @@ pub fn append(data: &Path, r: &Record) -> std::io::Result<PathBuf> {
 }
 
 /// A month file started by an older version has fewer column names. Only its first line is
-/// rewritten (to .tmp, then renamed); the BOM, the line end and every row stay byte for byte.
+/// rewritten; the BOM, the line end and every row stay byte for byte. The new file is on the disk
+/// in full (.tmp, synced) before it takes the old one's place, so a power cut loses no row.
+/// The rest of the file is only read when its first line is out of date.
 fn upgrade_header(path: &Path) -> std::io::Result<()> {
-    let old = std::fs::read(path)?;
-    let end = old.iter().position(|&b| b == b'\n').map(|i| i + 1).unwrap_or(old.len());
-    let (first, rows) = old.split_at(end);
+    let mut old = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut first = Vec::new();
+    old.read_until(b'\n', &mut first)?;
     let bom: &[u8] = if first.starts_with(b"\xef\xbb\xbf") { b"\xef\xbb\xbf" } else { b"" };
     let name_end = first.iter().rposition(|&b| b != b'\r' && b != b'\n').map(|i| i + 1).unwrap_or(0);
     let names = &first[bom.len().min(name_end)..name_end];
@@ -167,13 +169,23 @@ fn upgrade_header(path: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let line_end = if name_end < first.len() { &first[name_end..] } else { b"\r\n" };
+    let mut body = [bom, HEADER.as_bytes(), line_end].concat();
+    old.read_to_end(&mut body)?;
+    // Windows does not replace a file that is still open
+    drop(old);
     let tmp = path.with_extension("csv.tmp");
-    let body = [bom, HEADER.as_bytes(), line_end, rows].concat();
-    let done = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path));
+    let done = write_synced(&tmp, &body).and_then(|_| std::fs::rename(&tmp, path));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     done
+}
+
+/// Returns once the bytes are on the disk itself, not only in the system's cache; the file is closed.
+fn write_synced(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(body)?;
+    f.sync_all()
 }
 
 /// The last `n` records of one station (`key` as in `Record::key`), oldest first. `all` is oldest first.
