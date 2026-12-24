@@ -286,12 +286,12 @@ export global Store {
     in property <string> lcd-seg: "!!!!";
     in property <[ReadRow]> m-reads;
     in property <[string]> ports;
-    in property <int> m-port: -1;
-    in property <bool> m-follow;
-    in property <int> m-unit;
-    in property <int> m-dir;
-    in property <bool> m-demo;
-    in property <string> m-device;
+    in-out property <int> m-port: -1;
+    in-out property <bool> m-follow;
+    in-out property <int> m-unit;
+    in-out property <int> m-dir;
+    in-out property <bool> m-demo;
+    in-out property <string> m-device;
     in property <bool> m-running;
     in property <string> m-mode;
     in property <string> m-mode-tone;
@@ -309,6 +309,7 @@ export global Store {
     callback m-set-dir(int);
     callback m-set-demo(bool);
     callback m-set-device(string);
+    callback m-device-done();
     callback m-show-key(string);
     // ---- Dummy XML (Settings > Dummy XML): every value typed by hand
     in-out property <string> x-bu;

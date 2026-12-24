@@ -56,6 +56,8 @@ pub struct Settings {
     pub meter_unit: Unit,
     pub direction: Direction,
     pub demo: bool,
+    /// started with --demo: the demo meter runs, and this is what the file keeps saying
+    pub demo_saved: Option<bool>,
     pub device: String,
     pub pw_hash: String,
     pub last_bu: String,
@@ -99,6 +101,7 @@ impl Default for Settings {
             meter_unit: Unit::LbfIn,
             direction: Direction::Cw,
             demo: false,
+            demo_saved: None,
             device: "KTM-150".into(),
             pw_hash: hash("admin"),
             last_bu: String::new(),
@@ -114,10 +117,39 @@ impl Settings {
         base_dir().join("smart_torque_meter.json")
     }
 
+    /// The demo meter for this launch only: saving other settings does not switch it on for good.
+    pub fn demo_for_now(&mut self) {
+        self.demo_saved = Some(self.demo);
+        self.demo = true;
+    }
+
+    /// The demo switch on the Torque Meter tab: kept from now on.
+    pub fn set_demo(&mut self, on: bool) {
+        self.demo_saved = None;
+        self.demo = on;
+    }
+
+    /// The settings in a file; none when it is damaged.
+    fn read(path: &Path) -> Option<Map<String, Value>> {
+        let text = std::fs::read_to_string(path).ok()?;
+        match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+            Ok(Value::Object(m)) => Some(m),
+            _ => None,
+        }
+    }
+
     pub fn load() -> Settings {
+        Self::load_from(&Self::path())
+    }
+
+    /// A damaged file (power cut) gives way to the copy of the one before it: folders, port, shifts and
+    /// password stay. No file at all is a first start.
+    fn load_from(path: &Path) -> Settings {
         let mut s = Settings::default();
-        let Ok(text) = std::fs::read_to_string(Self::path()) else { return s };
-        let Ok(Value::Object(m)) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else { return s };
+        if !path.exists() {
+            return s;
+        }
+        let Some(m) = Self::read(path).or_else(|| Self::read(&path.with_extension("json.bak"))) else { return s };
         let t = |k: &str| m.get(k).and_then(|v| v.as_str()).map(str::to_string);
         let b = |k: &str| m.get(k).and_then(|v| v.as_bool());
         if let Some(v) = t("data_dir").filter(|v| !v.trim().is_empty()) { s.data_dir = v; }
@@ -145,6 +177,10 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::path())
+    }
+
+    fn save_to(&self, path: &Path) -> Result<(), String> {
         let mut m = Map::new();
         m.insert("data_dir".into(), json!(self.data_dir));
         m.insert("xml_dir".into(), json!(self.xml_dir));
@@ -155,7 +191,7 @@ impl Settings {
         m.insert("port_serial".into(), json!(self.port_serial));
         m.insert("meter_unit".into(), json!(self.meter_unit.key()));
         m.insert("direction".into(), json!(self.direction.key()));
-        m.insert("demo".into(), json!(self.demo));
+        m.insert("demo".into(), json!(self.demo_saved.unwrap_or(self.demo)));
         m.insert("device".into(), json!(self.device));
         m.insert("pw_hash".into(), json!(self.pw_hash));
         m.insert("last_bu".into(), json!(self.last_bu));
@@ -167,13 +203,15 @@ impl Settings {
         m.insert("shift_manual".into(), json!(self.shift.manual));
         m.insert("shift_manual_name".into(), json!(self.shift.manual_shift));
         m.insert("shift_manual_date".into(), json!(self.shift.manual_date));
-        let path = Self::path();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default())
-            .and_then(|_| std::fs::rename(&tmp, &path))
+        if Self::read(path).is_some() {
+            let _ = std::fs::copy(path, path.with_extension("json.bak"));
+        }
+        crate::history::write_synced(&tmp, serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default().as_bytes())
+            .and_then(|_| std::fs::rename(&tmp, path))
             .map_err(|e| format!("cannot save settings {}: {}", path.display(), e))
     }
 
@@ -201,6 +239,49 @@ mod tests {
         assert_eq!(Direction::Cw.accept(0.0), None);
         assert_eq!(Direction::Ccw.accept(-5.8), Some(5.8));
         assert_eq!(Direction::Both.accept(-5.8), Some(5.8));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ktm_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("smart_torque_meter.json")
+    }
+
+    #[test]
+    fn a_damaged_file_keeps_the_settings() {
+        let path = scratch("cfg_bad");
+        let mut s = Settings { data_dir: "D:\\data".into(), pw_hash: hash("secret"), ..Settings::default() };
+        s.save_to(&path).unwrap();
+        s.port = "COM4".into();
+        s.save_to(&path).unwrap();
+        // what a power cut can leave behind
+        std::fs::write(&path, [0u8; 40]).unwrap();
+        let back = Settings::load_from(&path);
+        assert_eq!(back.data_dir, "D:\\data");
+        assert!(back.check_password("secret"));
+        // the damaged file does not become the copy
+        back.save_to(&path).unwrap();
+        assert!(Settings::load_from(&path.with_extension("json.bak")).check_password("secret"));
+        // deleting the file is still a fresh start
+        std::fs::remove_file(&path).unwrap();
+        assert!(Settings::load_from(&path).check_password("admin"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn demo_for_one_launch_is_not_saved() {
+        let path = scratch("cfg_demo");
+        let mut s = Settings::default();
+        s.demo_for_now();
+        s.last_station = "ST2".into();
+        s.save_to(&path).unwrap();
+        assert!(s.demo && !Settings::load_from(&path).demo);
+        assert_eq!(Settings::load_from(&path).last_station, "ST2");
+        s.set_demo(true);
+        s.save_to(&path).unwrap();
+        assert!(Settings::load_from(&path).demo);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

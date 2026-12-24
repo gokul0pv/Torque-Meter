@@ -2,8 +2,10 @@
 //! what the station search lists, whether a setting was changed, which list is on screen.
 
 use crate::config::Settings;
+use crate::history::Record;
 use crate::programs;
 use crate::shift;
+use crate::units::{convert, Unit};
 
 /// The stations Analyse can show: every program, then the ones that are only in the history
 /// (deleted or renamed programs keep their cycles).
@@ -17,6 +19,12 @@ pub fn stations(programs: impl Iterator<Item = String>, history: impl Iterator<I
 pub fn search(all: &[String], current: &str, typed: &str) -> Vec<String> {
     let filter = if typed.trim().eq_ignore_ascii_case(current.trim()) { "" } else { typed };
     all.iter().filter(|v| programs::hit(v, filter)).cloned().collect()
+}
+
+/// The readings and average of a cycle in the unit Analyse works in: a program whose unit was changed
+/// has older cycles in the old one, and limits, mean and Cpk need one unit. The table shows them as saved.
+pub fn in_unit(r: &Record, unit: Unit) -> (Vec<f64>, f64) {
+    (r.values.iter().map(|v| convert(*v, r.unit, unit)).collect(), convert(r.ave, r.unit, unit))
 }
 
 /// The Raw lines view is on screen: only then its list is filled.
@@ -100,6 +108,15 @@ mod tests {
         assert_eq!(search(&all, now, "st1").len(), 2);
         assert_eq!(search(&all, now, " NOKIA "), list(&["NOKIA · N7 · ST1"]));
         assert!(search(&all, now, "st9").is_empty());
+    }
+
+    #[test]
+    fn cycles_in_an_older_unit_are_converted() {
+        let line = "2026-12-01 08:00:00,CISCO,M1,ST1,kgf.cm,10.00,11.00,9.00,2,10.00,10.40,,,,10.20,OK,a.xml,SN,A,2026-12-01";
+        let r = crate::history::parse_row(line).unwrap();
+        let (v, ave) = in_unit(&r, Unit::LbfIn);
+        assert!((v[0] - 8.68).abs() < 0.01 && (v[1] - 9.03).abs() < 0.01 && (ave - 8.85).abs() < 0.01);
+        assert_eq!(in_unit(&r, Unit::KgfCm), (vec![10.0, 10.4], 10.2));
     }
 
     #[test]

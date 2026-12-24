@@ -741,6 +741,10 @@ impl State {
             rec.xml = "NOT CONFIRMED (closed while saving)".into();
             self.save_history(rec);
         }
+        // the history file is still open in another program: its rows are kept beside it
+        for r in std::mem::take(&mut self.unsaved) {
+            let _ = history::append(&self.cfg.data(), &r).or_else(|_| history::append_beside(&self.cfg.data(), &r));
+        }
     }
 
     /// What the SN boxes on screen hold now (only the boxes the program uses).
@@ -1292,8 +1296,9 @@ impl State {
             .map(|p| Limits { low: p.low, max: p.max, set: p.set })
             .or_else(|| recs.last().map(|r| Limits { low: r.low, max: r.max, set: r.set }));
         let unit = self.programs.iter().find(|p| p.title() == self.a_key).map(|p| p.unit).or(recs.last().map(|r| r.unit));
-        let readings: Vec<f64> = recs.iter().flat_map(|r| r.values.iter().copied()).collect();
-        let aves: Vec<f64> = recs.iter().map(|r| r.ave).collect();
+        let in_unit: Vec<(Vec<f64>, f64)> = recs.iter().map(|r| forms::in_unit(r, unit.unwrap_or(r.unit))).collect();
+        let readings: Vec<f64> = in_unit.iter().flat_map(|(v, _)| v.iter().copied()).collect();
+        let aves: Vec<f64> = in_unit.iter().map(|(_, ave)| *ave).collect();
         let ok = recs.iter().filter(|r| r.ok).count();
         let ng = recs.len() - ok;
         let s = charts::stats(&readings, lim);
@@ -1322,19 +1327,18 @@ impl State {
             Some(u) => format!("{} readings · values in {}", readings.len(), u.label()),
             None => "No program yet".into(),
         }));
-        let last300: Vec<&&Record> = recs.iter().skip(recs.len().saturating_sub(300)).collect();
+        let from = recs.len().saturating_sub(300);
         let (w, h) = self.size("a-trend");
         st.set_ch_a_trend(to_chart(charts::trend(
             w,
             h,
-            &last300.iter().map(|r| r.ave).collect::<Vec<_>>(),
-            &last300.iter().map(|r| r.ok).collect::<Vec<_>>(),
+            &aves[from..],
+            &recs[from..].iter().map(|r| r.ok).collect::<Vec<_>>(),
             lim,
             "No cycles for this program yet",
         )));
-        let last60: Vec<(Vec<f64>, f64)> = recs.iter().skip(recs.len().saturating_sub(60)).map(|r| (r.values.clone(), r.ave)).collect();
         let (w, h) = self.size("a-read");
-        st.set_ch_a_read(to_chart(charts::readings(w, h, &last60, lim)));
+        st.set_ch_a_read(to_chart(charts::readings(w, h, &in_unit[recs.len().saturating_sub(60)..], lim)));
         let start = readings.len().saturating_sub(500);
         let (w, h) = self.size("a-hist");
         st.set_ch_a_hist(to_chart(charts::histogram(w, h, &readings[start..], lim)));
@@ -1899,7 +1903,6 @@ impl State {
         st.set_m_unit(self.cfg.meter_unit.index() as i32);
         st.set_m_dir(Direction::ALL.iter().position(|d| *d == self.cfg.direction).unwrap_or(0) as i32);
         st.set_m_demo(self.cfg.demo);
-        st.set_m_device(ss(&self.cfg.device));
         st.set_m_running(self.link.is_some());
         let (mode, tone) = match self.mode_seen.as_str() {
             "PP" => ("PP · peaks arrive one by one", "ok"),
@@ -1909,6 +1912,13 @@ impl State {
         st.set_m_mode(ss(mode));
         st.set_m_mode_tone(ss(tone));
         st.set_m_last(ss(self.last_live.as_ref().map(|(t, v)| format!("{} · {}", v, ago(*t))).unwrap_or_else(|| "none yet".into())));
+    }
+
+    /// The name in the XML as saved: when the tab opens and when the box is left, never while typing.
+    fn m_device_shown(&self) {
+        if let Some(ui) = self.ui() {
+            ui.global::<Store>().set_m_device(ss(&self.cfg.device));
+        }
     }
 
     /// The COM ports now (the meter's own first in the list it shows), then the cards.
@@ -2251,49 +2261,59 @@ impl State {
         if let Err(e) = std::fs::create_dir_all(&xml) {
             notes.push(format!("XML folder not reachable now ({}) · OK cycles will be kept in the data folder until it is", e));
         }
+        // everything that can fail comes before anything changes
+        let moved = Path::new(&data) != self.cfg.data();
+        let found = match if moved { programs::load(Path::new(&data)) } else { Ok(Vec::new()) } {
+            Ok(list) => list,
+            Err(e) => {
+                self.s_note(&format!("Nothing saved · the programs in the new data folder: {}", e), "ng");
+                return;
+            }
+        };
         let old = self.cfg.clone();
-        self.cfg.data_dir = data;
-        self.cfg.xml_dir = xml;
-        self.cfg.xml_enabled = st.get_s_xml_on();
-        self.cfg.xml_ok_only = st.get_s_xml_ok();
-        self.cfg.shift = shift::ShiftRule {
+        let mut new = old.clone();
+        new.data_dir = data;
+        new.xml_dir = xml;
+        new.xml_enabled = st.get_s_xml_on();
+        new.xml_ok_only = st.get_s_xml_ok();
+        new.shift = shift::ShiftRule {
             starts,
             manual: st.get_s_shift_manual(),
             manual_shift: shift::NAMES[st.get_s_shift_pick().clamp(0, 2) as usize].to_string(),
             manual_date,
         };
         if !pw.is_empty() {
-            self.cfg.pw_hash = crate::config::hash(&pw);
+            new.pw_hash = crate::config::hash(&pw);
             notes.push("Password changed".into());
         }
+        if let Err(e) = new.save() {
+            self.s_note(&e, "ng");
+            return;
+        }
+        self.cfg = new;
         // a new XML or data folder: what waits on this PC goes there at once
         if self.cfg.xml() != old.xml() || self.cfg.data() != old.data() {
             self.xml_retry();
         }
         // a new data folder: use its programs, or bring the current ones along
-        if self.cfg.data() != old.data() {
-            match programs::load(&self.cfg.data()) {
-                Ok(list) if !list.is_empty() => {
-                    notes.push(format!("{} programs loaded from the new data folder", list.len()));
-                    self.programs = list;
-                }
-                Ok(_) => {
-                    if let Err(e) = programs::save(&self.cfg.data(), &self.programs) {
-                        notes.push(format!("Programs not copied: {}", e));
-                    } else if !self.programs.is_empty() {
-                        notes.push("Programs copied to the new data folder".into());
-                    }
-                }
-                Err(e) => notes.push(e),
+        if moved {
+            if !found.is_empty() {
+                notes.push(format!("{} programs loaded from the new data folder", found.len()));
+                self.programs = found;
+                // ticks and the program being edited were rows of the old list
+                self.ticked.clear();
+                self.prog_new();
+            } else if let Err(e) = programs::save(&self.cfg.data(), &self.programs) {
+                notes.push(format!("Programs not copied: {}", e));
+            } else if !self.programs.is_empty() {
+                notes.push("Programs copied to the new data folder".into());
             }
             self.history = history::load_all(&self.cfg.data());
+            // cycles that still wait for a busy history file go to the new folder with the next retry
+            self.history.extend(self.unsaved.iter().cloned());
             self.raw_log = None;
             self.show_programs();
             self.resolve(false);
-        }
-        if let Err(e) = self.cfg.save() {
-            self.s_note(&e, "ng");
-            return;
         }
         st.set_s_pw(ss(""));
         st.set_s_pw2(ss(""));
@@ -2361,6 +2381,7 @@ impl State {
             "analyse" => self.a_close(),
             "meter" => {
                 self.refresh_ports();
+                self.m_device_shown();
                 self.show_reads();
                 self.show_raw();
             }
@@ -2522,7 +2543,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     let ui = App::new().map_err(|e| e.to_string())?;
     let mut cfg = Settings::load();
     if force_demo {
-        cfg.demo = true;
+        cfg.demo_for_now();
     }
     let data: PathBuf = cfg.data();
     let _ = std::fs::create_dir_all(&data);
@@ -2667,8 +2688,9 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     on!(on_m_set_follow, |s, on| s.m_setting(|c| c.auto_port = on, true));
     on!(on_m_set_unit, |s, i| s.m_setting(|c| c.meter_unit = Unit::from_index(i), false));
     on!(on_m_set_dir, |s, i| s.m_setting(|c| c.direction = Direction::ALL[i.clamp(0, 2) as usize], false));
-    on!(on_m_set_demo, |s, on| s.m_setting(|c| c.demo = on, true));
+    on!(on_m_set_demo, |s, on| s.m_setting(|c| c.set_demo(on), true));
     on!(on_m_set_device, |s, t| s.m_device(t.as_str()));
+    on!(on_m_device_done, |s| s.m_device_shown());
     on!(on_m_show_key, |s, k| s.m_key(k.as_str()));
     on!(on_x_fill, |s| s.x_fill());
     on!(on_x_calc, |s| s.x_calc());
