@@ -221,9 +221,15 @@ export global Store {
     callback prog-delete();
 
     // ---- Analyse
-    in property <[string]> a-filters;
-    in-out property <int> a-filter;
-    callback a-filter-changed(int);
+    // the station search: the box, its list while open, what stands there when nothing matches
+    in-out property <string> a-text;
+    in property <bool> a-open;
+    in property <[string]> a-items;
+    in property <string> a-none;
+    callback a-search(string);
+    callback a-pick(int);
+    callback a-accept();
+    callback a-close();
     in property <[Fact]> a-stats;
     in property <[HistRow]> history;
     in property <string> a-note;
@@ -231,7 +237,9 @@ export global Store {
     callback open-data();
     callback open-xml();
 
-    // ---- Raw
+    // ---- Raw lines (a view of the Torque Meter tab)
+    in-out property <bool> m-raw;
+    callback m-view-changed();
     in property <[LineData]> raw;
     in-out property <bool> raw-paused;
     in property <string> raw-note;
@@ -252,6 +260,9 @@ export global Store {
     callback s-browse-xml();
     callback s-save();
     callback s-reload();
+    // something on the screen differs from the saved settings; the screen says when to look again
+    in property <bool> s-changed;
+    callback s-edited();
 
     // ---- sign in, confirm, toast
     in-out property <bool> login-open;

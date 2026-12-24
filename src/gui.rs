@@ -17,6 +17,7 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, Vec
 use crate::charts::{self, Limits, Scene};
 use crate::config::{Direction, Settings};
 use crate::cycle::{judge, mean2, round2, Cycle, Outcome};
+use crate::forms::{self, SettingsForm};
 use crate::frame;
 use crate::history::{self, Record};
 use crate::meter::{self, Event, Link, LinkConfig, PortInfo, Tone};
@@ -171,6 +172,9 @@ pub struct State {
     toast_until: Option<Instant>,
     ports: Vec<PortInfo>,
     a_keys: Vec<String>,
+    /// Analyse's station search: its list is open, and what it lists
+    a_open: bool,
+    a_hits: Vec<String>,
     a_key: String,
     confirm: Option<Confirm>,
     last_facts: Instant,
@@ -463,7 +467,7 @@ impl State {
         self.raw_dirty = false;
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        if st.get_page() != "raw" {
+        if !forms::raw_on_screen(st.get_page().as_str(), st.get_m_raw()) {
             return;
         }
         st.set_raw(model(self.raw.iter().cloned().collect()));
@@ -1268,18 +1272,15 @@ impl State {
     fn show_analyse(&mut self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        let mut keys: Vec<String> = Vec::new();
-        for k in self.programs.iter().map(|p| p.title()).chain(self.history.iter().map(|r| r.key())) {
-            if !keys.contains(&k) {
-                keys.push(k);
-            }
-        }
+        let keys = forms::stations(self.programs.iter().map(|p| p.title()), self.history.iter().map(|r| r.key()));
         if !keys.contains(&self.a_key) {
             self.a_key = self.history.last().map(|r| r.key()).or_else(|| keys.first().cloned()).unwrap_or_default();
         }
         self.a_keys = keys;
-        st.set_a_filters(model(self.a_keys.iter().map(ss).collect()));
-        st.set_a_filter(self.a_keys.iter().position(|k| *k == self.a_key).map(|i| i as i32).unwrap_or(-1));
+        // a cycle that finishes meanwhile must not write over what is being typed
+        if !self.a_open {
+            st.set_a_text(ss(&self.a_key));
+        }
         if st.get_page() != "analyse" {
             return;
         }
@@ -1353,6 +1354,39 @@ impl State {
             })
             .collect();
         st.set_history(model(rows));
+    }
+
+    /// Opens (or narrows) the list under the station search.
+    fn a_search(&mut self, text: &str) {
+        self.a_open = true;
+        self.a_hits = forms::search(&self.a_keys, &self.a_key, text);
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_a_items(model(self.a_hits.iter().map(ss).collect()));
+            st.set_a_none(ss(if self.a_keys.is_empty() { "No programs yet · add them in the Program tab" } else { "No match" }));
+            st.set_a_open(true);
+        }
+    }
+
+    fn a_pick(&mut self, i: i32) {
+        if let Some(k) = self.a_hits.get(i.max(0) as usize).cloned() {
+            self.a_key = k;
+        }
+        self.a_close();
+    }
+
+    /// Enter in the search box: the first match, or back to the station shown.
+    fn a_accept(&mut self) {
+        if self.a_open { self.a_pick(0) } else { self.a_close() }
+    }
+
+    fn a_close(&mut self) {
+        self.a_open = false;
+        self.a_hits.clear();
+        if let Some(ui) = self.ui() {
+            ui.global::<Store>().set_a_open(false);
+        }
+        self.show_analyse();
     }
 
     /// Analyse: every cycle of the program shown.
@@ -2147,6 +2181,30 @@ impl State {
         st.set_s_shift_pick(shift::NAMES.iter().position(|n| *n == self.cfg.shift.manual_shift).unwrap_or(0) as i32);
         st.set_s_shift_date(ss(&self.cfg.shift.manual_date));
         st.set_s_shift_now(ss(self.cfg.shift.describe()));
+        self.s_edited();
+    }
+
+    /// What the Settings screen holds now, saved or not.
+    fn s_form(st: &Store) -> SettingsForm {
+        SettingsForm {
+            data: st.get_s_data().into(),
+            xml: st.get_s_xml().into(),
+            xml_on: st.get_s_xml_on(),
+            xml_ok: st.get_s_xml_ok(),
+            password: st.get_s_pw().into(),
+            repeat: st.get_s_pw2().into(),
+            starts: [st.get_s_shift_a().into(), st.get_s_shift_b().into(), st.get_s_shift_c().into()],
+            manual: st.get_s_shift_manual(),
+            pick: st.get_s_shift_pick(),
+            date: st.get_s_shift_date().into(),
+        }
+    }
+
+    /// Save and Undo are there only while something differs from the saved settings.
+    fn s_edited(&self) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        st.set_s_changed(Self::s_form(&st).changed(&self.cfg));
     }
 
     fn s_note(&self, text: &str, tone: &str) {
@@ -2171,15 +2229,13 @@ impl State {
             return;
         }
         let pw = st.get_s_pw().to_string();
-        if !pw.is_empty() {
-            if pw.chars().count() < 4 {
-                self.s_note("The new password needs 4 or more characters", "ng");
-                return;
-            }
-            if pw != st.get_s_pw2().as_str() {
-                self.s_note("The two passwords are not the same", "ng");
-                return;
-            }
+        if !pw.is_empty() && pw.chars().count() < 4 {
+            self.s_note("The new password needs 4 or more characters", "ng");
+            return;
+        }
+        if pw != st.get_s_pw2().as_str() {
+            self.s_note("The two passwords are not the same", "ng");
+            return;
         }
         let starts = [st.get_s_shift_a().trim().to_string(), st.get_s_shift_b().trim().to_string(), st.get_s_shift_c().trim().to_string()];
         if let Err(e) = shift::check_starts(&starts) {
@@ -2302,11 +2358,11 @@ impl State {
                 self.show_twin_facts();
                 self.show_charts_live();
             }
-            "analyse" => self.show_analyse(),
-            "raw" => self.show_raw(),
+            "analyse" => self.a_close(),
             "meter" => {
                 self.refresh_ports();
                 self.show_reads();
+                self.show_raw();
             }
             "settings" => {
                 self.show_settings();
@@ -2442,7 +2498,7 @@ fn key_guide(k: &str) -> (&'static str, &'static str, &'static str) {
             "Nothing here changes what this app counts."),
         "MEM" => ("Memory and output",
             "1. Press MEM/OUTPUT: MEM shows, UP and DOWN browse up to 800 records.\n2. To send records: press MEM/OUTPUT twice, pick the first record, press MEM/OUTPUT, pick the last, press MEM/OUTPUT.\n3. Hold CLEAR about 1 s to stop an output.",
-            "Records sent from memory reach this PC and the Raw tab, but are never counted as readings."),
+            "Records sent from memory reach this PC and the Raw lines view, but are never counted as readings."),
         "AVE" => ("Statistics",
             "Press AVE in PP or PD: the meter keeps MAX, MIN and AVE of up to 30 readings.",
             "Not used by this app: Live and Analyse work out their own averages."),
@@ -2511,7 +2567,9 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         raw_log: None,
         toast_until: None,
         ports: Vec::new(),
-                a_keys: Vec::new(),
+        a_keys: Vec::new(),
+        a_open: false,
+        a_hits: Vec::new(),
         a_key: String::new(),
         confirm: None,
         last_facts: Instant::now(),
@@ -2574,16 +2632,15 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     on!(on_prog_save, |s| s.prog_save());
     on!(on_prog_delete, |s| s.prog_delete_ask());
     on!(on_confirm_yes, |s| s.confirm_yes());
-    on!(on_a_filter_changed, |s, i| {
-        if let Some(k) = s.a_keys.get(i.max(0) as usize).cloned() {
-            s.a_key = k;
-            s.show_analyse();
-        }
-    });
+    on!(on_a_search, |s, t| s.a_search(t.as_str()));
+    on!(on_a_pick, |s, i| s.a_pick(i));
+    on!(on_a_accept, |s| s.a_accept());
+    on!(on_a_close, |s| s.a_close());
     on!(on_export_csv, |s| s.export_csv());
     on!(on_export_last30, |s| s.export_last30());
     on!(on_open_data, |s| open_folder(&s.cfg.data()));
     on!(on_open_xml, |s| open_folder(&s.cfg.xml()));
+    on!(on_m_view_changed, |s| s.show_raw());
     on!(on_open_logs, |s| open_folder(&s.cfg.data().join("logs")));
     on!(on_raw_clear, |s| {
         s.raw.clear();
@@ -2592,6 +2649,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     on!(on_s_browse_data, |s| s.browse(false));
     on!(on_s_browse_xml, |s| s.browse(true));
     on!(on_s_save, |s| s.s_save());
+    on!(on_s_edited, |s| s.s_edited());
     on!(on_s_reload, |s| {
         s.show_settings();
         s.s_note("Changes undone", "info");

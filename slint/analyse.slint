@@ -1,9 +1,9 @@
 // Analyse (engineer): every saved cycle of one program as statistics, three charts and a table.
 
-import { ListView, ComboBox } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store, HistRow } from "store.slint";
-import { Card, Btn, Tile, Label } from "widgets.slint";
+import { Card, Btn, Tile, Label, SearchPick } from "widgets.slint";
 import { Chart } from "chart.slint";
 
 component Cell inherits Text {
@@ -27,13 +27,13 @@ export component AnalysePage inherits Rectangle {
                 text: "PROGRAM";
                 vertical-alignment: center;
             }
-            ComboBox {
+            pick := SearchPick {
                 width: 26 * Theme.rem;
-                model: Store.a-filters;
-                current-index <=> Store.a-filter;
-                selected(v) => {
-                    Store.a-filter-changed(self.current-index);
-                }
+                text <=> Store.a-text;
+                open: Store.a-open;
+                focused => { Store.a-search(Store.a-text); }
+                typed(t) => { Store.a-search(t); }
+                accepted => { Store.a-accept(); }
             }
             Text {
                 horizontal-stretch: 1;
@@ -164,6 +164,21 @@ export component AnalysePage inherits Rectangle {
                         background: Theme.line-soft;
                     }
                 }
+            }
+        }
+    }
+    if Store.a-open: TouchArea { clicked => { Store.a-close(); } }
+    if Store.a-open: Rectangle {
+        x: pick.fx - root.absolute-position.x;
+        y: pick.fy - root.absolute-position.y + pick.fh + 4px;
+        width: pick.fw;
+        height: 20 * Theme.rem;
+        background: Theme.surface;
+        ListView {
+            for item[i] in Store.a-items: Rectangle {
+                height: 2.3 * Theme.rem;
+                Text { x: 0.8 * Theme.rem; text: item; }
+                TouchArea { clicked => { Store.a-pick(i); } }
             }
         }
     }
