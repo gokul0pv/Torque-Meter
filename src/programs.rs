@@ -164,7 +164,6 @@ pub fn save(dir: &Path, all: &[Program]) -> Result<(), String> {
 
 /// Written to a temporary file first, put on the disk and then renamed, so neither a crash nor a
 /// power cut leaves half a file.
-
 pub fn save_file(path: &Path, all: &[Program]) -> Result<(), String> {
     let path = path.to_path_buf();
     let tmp = path.with_extension("json.tmp");

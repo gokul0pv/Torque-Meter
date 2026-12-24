@@ -1685,6 +1685,7 @@ impl State {
         self.tree_export_to(None);
     }
 
+    /// `to`: the file, or None to ask for it.
     fn tree_export_to(&mut self, to: Option<PathBuf>) {
         let ids = self.ticked_list();
         if ids.is_empty() {
@@ -1703,6 +1704,7 @@ impl State {
         self.tree_import_from(None);
     }
 
+    /// `from`: the file, or None to ask for it.
     fn tree_import_from(&mut self, from: Option<PathBuf>) {
         let Some(path) = from.or_else(|| rfd::FileDialog::new().add_filter("Programs", &["json"]).pick_file()) else { return };
         let (incoming, mut bad) = match programs::load_counted(&path) {
@@ -2254,6 +2256,7 @@ impl State {
         self.x_generate_to(None);
     }
 
+    /// `to`: the file, or None to ask for it.
     fn x_generate_to(&mut self, to: Option<PathBuf>) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
@@ -2688,13 +2691,10 @@ fn key_guide(k: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-pub fn run(force_demo: bool) -> Result<(), String> {
-    let ui = App::new().map_err(|e| e.to_string())?;
-    let mut cfg = Settings::load();
-    if force_demo {
-        cfg.demo_for_now();
-    }
-    ui.global::<Theme>().set_animations(cfg.animations);
+/// The state behind the window and every callback, with the programs and history of `cfg` loaded.
+/// No meter link and no timer yet: `run` starts them, tests feed the state themselves. Also returns
+/// why the programs could not be loaded.
+fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
     let data: PathBuf = cfg.data();
     let _ = std::fs::create_dir_all(&data);
     let (programs, load_error) = match programs::load(&data) {
@@ -2856,6 +2856,24 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     on!(on_x_generate, |s| s.x_generate());
     on!(on_logout, |s| s.logout());
 
+    {
+        let mut s = shared.borrow_mut();
+        s.show_programs();
+        s.prog_new();
+        s.resolve(false);
+    }
+    (shared, load_error)
+}
+
+pub fn run(force_demo: bool) -> Result<(), String> {
+    let ui = App::new().map_err(|e| e.to_string())?;
+    let mut cfg = Settings::load();
+    if force_demo {
+        cfg.demo_for_now();
+    }
+    ui.global::<Theme>().set_animations(cfg.animations);
+    let (shared, load_error) = build(&ui, cfg);
+
     // page changes come from Slint (tabs): fill the new screen
     {
         let sh = shared.clone();
@@ -2881,9 +2899,6 @@ pub fn run(force_demo: bool) -> Result<(), String> {
 
     {
         let mut s = shared.borrow_mut();
-        s.show_programs();
-        s.prog_new();
-        s.resolve(false);
         s.start_link();
         s.show_analyse();
         s.page_opened();
@@ -2899,3 +2914,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     shared.borrow_mut().link = None;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod window_tests;
