@@ -50,9 +50,10 @@ pub fn next_empty(boxes: &[String], need: usize) -> Option<usize> {
 }
 
 /// A refused reading may move the cursor to box `slot`, but not out of another box that holds
-/// something: the operator may be half way through typing there. `cursor` is the box it is in.
-pub fn may_jump(boxes: &[String], cursor: Option<usize>, slot: usize) -> bool {
-    cursor.is_none_or(|c| c == slot || boxes.get(c).is_none_or(|b| clean(b).is_empty()))
+/// something not taken yet: the operator may be half way through typing there. A box that shows
+/// exactly the SN taken for it is finished. `cursor` is the box it is in.
+pub fn may_jump(boxes: &[String], taken: &[String], cursor: Option<usize>, slot: usize) -> bool {
+    cursor.is_none_or(|c| c == slot || boxes.get(c).is_none_or(|b| clean(b).is_empty() || taken.get(c) == Some(b)))
 }
 
 /// The first box that shows another SN than the running cycle's. An emptied box is no change:
@@ -211,15 +212,27 @@ mod tests {
     #[test]
     fn a_half_typed_box_keeps_the_cursor() {
         let boxes = b(&["A", "", "SN-0"]);
-        assert!(!may_jump(&boxes, Some(2), 1));
-        assert!(!may_jump(&boxes, Some(0), 1));
-        assert!(may_jump(&boxes, Some(1), 1));
-        assert!(may_jump(&boxes, None, 1));
+        let none = b(&["", "", ""]);
+        assert!(!may_jump(&boxes, &none, Some(2), 1));
+        assert!(!may_jump(&boxes, &none, Some(0), 1));
+        assert!(may_jump(&boxes, &none, Some(1), 1));
+        assert!(may_jump(&boxes, &none, None, 1));
         // an empty box, or one with only spaces, loses nothing
-        assert!(may_jump(&b(&["", "", "A"]), Some(1), 0));
-        assert!(may_jump(&b(&["", " ", "A"]), Some(1), 0));
+        assert!(may_jump(&b(&["", "", "A"]), &none, Some(1), 0));
+        assert!(may_jump(&b(&["", " ", "A"]), &none, Some(1), 0));
         // the box that is told (too long, same SN) gets the cursor again, to be retyped
-        assert!(may_jump(&boxes, Some(2), 2));
+        assert!(may_jump(&boxes, &none, Some(2), 2));
+    }
+
+    #[test]
+    fn a_taken_box_lets_the_cursor_go() {
+        let boxes = b(&["A", "", "SN-0"]);
+        let taken = b(&["A", "", ""]);
+        assert!(may_jump(&boxes, &taken, Some(0), 1));
+        // typed on after it was taken, or not taken itself: not finished
+        assert!(!may_jump(&b(&["AB", "", ""]), &taken, Some(0), 1));
+        assert!(!may_jump(&b(&["A ", "", ""]), &taken, Some(0), 1));
+        assert!(!may_jump(&boxes, &taken, Some(2), 1));
     }
 
     #[test]

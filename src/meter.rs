@@ -97,6 +97,8 @@ pub fn list_ports() -> Vec<PortInfo> {
 
 /// The port to open: the one with the remembered USB serial number when auto-find is on (the COM
 /// number changes when the cable moves to another USB socket), else the named port.
+const NO_PORT: &str = "No COM port · pick one on the Torque Meter tab";
+
 fn choose(cfg: &LinkConfig) -> (String, Option<String>) {
     let ports = list_ports();
     if cfg.auto_find && !cfg.serial.is_empty() {
@@ -119,6 +121,14 @@ fn serial_loop(cfg: LinkConfig, stop: Arc<AtomicBool>, tx: Sender<Event>) {
     let mut last_error = String::new();
     while !stop.load(Ordering::SeqCst) {
         let (name, serial) = choose(&cfg);
+        if name.trim().is_empty() {
+            if last_error != NO_PORT {
+                let _ = tx.send(Event::State { tone: Tone::Bad, text: NO_PORT.into(), port: String::new(), serial: None });
+                last_error = NO_PORT.into();
+            }
+            sleep_unless(&stop, Duration::from_secs(2));
+            continue;
+        }
         let opened = serialport::new(&name, BAUD)
             .data_bits(serialport::DataBits::Eight)
             .parity(serialport::Parity::None)

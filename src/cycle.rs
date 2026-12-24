@@ -3,6 +3,8 @@
 
 use chrono::{DateTime, Local};
 
+use crate::units::{convert, Unit};
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Outcome {
     pub values: Vec<f64>,
@@ -36,6 +38,11 @@ pub fn mean2(values: &[f64]) -> f64 {
     let s: i64 = values.iter().map(|v| (v * 100.0).round() as i64).sum();
     let q = (2 * s.abs() + n) / (2 * n);
     (if s < 0 { -q } else { q }) as f64 / 100.0
+}
+
+/// A value of one unit in another, at the 2 decimals that are shown and judged.
+pub fn in_unit(v: f64, from: Unit, to: Unit) -> f64 {
+    round2(convert(v, from, to))
 }
 
 /// Inside the window, both ends included, compared at the 2 decimals that are shown.
@@ -88,6 +95,13 @@ impl Cycle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_unit() {
+        assert_eq!(in_unit(8.02, Unit::LbfIn, Unit::LbfIn), 8.02);
+        assert_eq!(in_unit(8.0, Unit::LbfIn, Unit::KgfCm), 9.22);
+        assert_eq!(in_unit(9.22, Unit::KgfCm, Unit::Nm), 0.9);
+    }
 
     #[test]
     fn average_rounds_half_up_like_excel() {

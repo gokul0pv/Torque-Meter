@@ -1,247 +1,360 @@
-// Live: pick BU / Model / Station, type the screwdriver SNs, the meter twin, 1st..5th torque + average, verdict and two charts.
-// Open to everyone (no password).
+// Live, open to everyone (no password): the value the meter sent, the cycle, the station with its
+// screwdriver SNs, and the station's last 30 cycles.
 
-import { Button, LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Store, BoxData, Fact } from "store.slint";
-import { Card, Btn, Tile, Label, SearchPick } from "widgets.slint";
-import { Chart } from "chart.slint";
+import { Store, CellData } from "store.slint";
+import { Card, Btn, Chip, Input, Row, SearchPick, SearchList } from "widgets.slint";
+import { LiveChart } from "chart.slint";
 
-component Lamp inherits HorizontalLayout {
-    in property <string> text;
-    in property <bool> on;
-    in property <color> color;
-    spacing: 0.35 * Theme.rem;
-    Rectangle {
-        width: 0.95 * Theme.rem;
-        height: 0.95 * Theme.rem;
-        y: (parent.height - self.height) / 2;
-        border-radius: self.width / 2;
-        background: root.on ? root.color : root.color.darker(0.65).with-alpha(0.35);
-        drop-shadow-blur: root.on ? 8px : 0px;
-        drop-shadow-color: root.color;
+component Panel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.r-lg;
+    border-width: 1px;
+    border-color: Theme.line-soft;
+}
+
+// The black display: every value as the meter sends it, and where it lies between Low and Hi.
+component LiveValue inherits Rectangle {
+    property <length> side: 1.35 * Theme.rem;
+    property <length> inside: self.width - 2 * root.side;
+    // counts from the last value to the new one; at the end the meter's own text shows
+    property <float> counted: Store.lcd-value;
+    animate counted { duration: Store.lcd-mode == "C" ? 0ms : Theme.d-count; easing: ease-out; }
+    property <string> digits: abs(root.counted - Store.lcd-value) < 0.004 ? Store.lcd : root.counted.to-fixed(Store.lcd-decimals);
+    // what needs attention: the reading did not count, or the link is down
+    property <string> note: Store.lcd-note != "" ? Store.lcd-note : Store.link-tone == "bad" || Store.link-tone == "wait" ? Store.link-text : "";
+    background: Theme.display;
+    border-radius: Theme.r-lg;
+    Text {
+        x: root.side;
+        y: 1.1 * Theme.rem;
+        text: Store.lcd-record != "" ? "Memory record " + Store.lcd-record : "Live value";
+        color: Theme.display-soft;
+        font-size: 1.1 * Theme.rem;
     }
     Text {
-        text: root.text;
-        font-size: 0.78 * Theme.rem;
-        font-weight: 800;
-        color: root.on ? Theme.ink : Theme.faint;
-        vertical-alignment: center;
+        x: root.width - root.side - self.width;
+        y: 1.1 * Theme.rem;
+        text: Store.lcd-mode + "  " + Store.lcd-unit-text;
+        color: Theme.display-soft;
+        font-size: 1.1 * Theme.rem;
+    }
+    Text {
+        // as big as the digits allow, "-150.00" included
+        property <length> size: min(9.9 * Theme.rem, root.inside / (0.58 * max(4, self.text.character-count) - 0.35));
+        x: root.side - 0.03 * self.size;
+        y: 2.7 * Theme.rem + (root.height - 10.5 * Theme.rem - self.height) / 2;
+        text: root.digits;
+        font-size: self.size;
+        letter-spacing: -0.045 * self.size;
+        font-weight: 600;
+        color: Store.lcd == "----" ? Theme.display-rail : Store.live-tone == "ng" ? Theme.display-ng : #ffffff;
+        animate color { duration: Theme.d-move; }
+    }
+    // ---- the words, or the note in their place
+    Rectangle {
+        x: root.side;
+        y: root.height - 7.8 * Theme.rem;
+        width: root.inside;
+        height: 2.2 * Theme.rem;
+        if root.note != "": Rectangle {
+            border-radius: Theme.r-sm;
+            background: Theme.display-wait;
+            Text {
+                x: 0.7 * Theme.rem;
+                width: parent.width - 1.4 * Theme.rem;
+                height: parent.height;
+                text: root.note;
+                color: Theme.display;
+                font-size: 1.02 * Theme.rem;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if root.note == "": Text {
+            height: parent.height;
+            x: 0;
+            text: Store.live-word;
+            color: Store.live-tone == "ng" ? Theme.display-ng : Theme.display-ok;
+            font-size: 1.2 * Theme.rem;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if root.note == "": Text {
+            height: parent.height;
+            x: parent.width - self.width;
+            text: Store.live-other;
+            color: Theme.display-soft;
+            font-size: 1.1 * Theme.rem;
+            vertical-alignment: center;
+        }
+    }
+    // ---- the bar
+    if Store.bar-on: Rectangle {
+        property <length> low-at: min(self.width * 0.25, self.width / 2 - (set-name.width + low-name.width) / 2 - 0.7 * Theme.rem);
+        x: root.side;
+        y: root.height - 4.6 * Theme.rem;
+        width: root.inside;
+        height: 3.4 * Theme.rem;
+        Rectangle {
+            y: 0;
+            height: 0.6 * Theme.rem;
+            border-radius: self.height / 2;
+            background: Theme.display-rail;
+        }
+        Rectangle {
+            x: parent.width * 0.25;
+            y: 0;
+            width: parent.width * 0.5;
+            height: 0.6 * Theme.rem;
+            background: Theme.display-ok;
+        }
+        // where Set is
+        Rectangle {
+            x: parent.width * Store.bar-set-at - 1px;
+            y: 0;
+            width: 2px;
+            height: 0.6 * Theme.rem;
+            background: Theme.display;
+        }
+        if Store.live-word != "": Rectangle {
+            property <float> at: Store.live-at;
+            animate at { duration: Store.lcd-mode == "C" ? 0ms : Theme.d-count; easing: ease-out; }
+            x: parent.width * self.at - self.width / 2;
+            y: -0.75 * Theme.rem;
+            width: 0.6 * Theme.rem + 6px;
+            height: 2.1 * Theme.rem;
+            border-radius: self.width / 2;
+            background: #ffffff;
+            border-width: 3px;
+            border-color: Theme.display;
+        }
+        low-name := Text {
+            x: parent.low-at - self.width / 2;
+            y: 1.65 * Theme.rem;
+            text: "Low " + Store.bar-low;
+            color: Theme.display-soft;
+            font-size: 1.02 * Theme.rem;
+        }
+        set-name := Text {
+            x: (parent.width - self.width) / 2;
+            y: 1.65 * Theme.rem;
+            text: "Set " + Store.bar-set;
+            color: Theme.display-soft;
+            font-size: 1.02 * Theme.rem;
+        }
+        Text {
+            x: parent.width - parent.low-at - self.width / 2;
+            y: 1.65 * Theme.rem;
+            text: "Hi " + Store.bar-hi;
+            color: Theme.display-soft;
+            font-size: 1.02 * Theme.rem;
+        }
     }
 }
 
-component Seg inherits Text {
-    in property <bool> on;
-    font-size: 0.8 * Theme.rem;
-    font-weight: 800;
-    color: #13230f.with-alpha(root.on ? 1 : 0.16);
+// "3 of 5", OK, NG, Scan: grows into place when it changes.
+component Stage inherits Rectangle {
+    property <length> size: (Store.stage.character-count > 8 ? 1.5 : 2.15) * Theme.rem;
+    property <string> now: Store.stage;
+    property <float> grown: 1;
+    property <bool> jump;
+    animate grown { duration: root.jump ? 0ms : Theme.d-pop; easing: cubic-bezier(0.3, 1.5, 0.5, 1); }
+    changed now => {
+        root.jump = true;
+        root.grown = 0.8;
+        root.jump = false;
+        root.grown = 1;
+    }
+    min-width: max(8.4 * Theme.rem, full.width + 2.4 * Theme.rem);
+    horizontal-stretch: 0;
+    full := Text {
+        visible: false;
+        text: Store.stage;
+        font-size: root.size;
+        font-weight: 700;
+    }
+    Rectangle {
+        width: root.width * min(root.grown, 1.04);
+        height: root.height * min(root.grown, 1.04);
+        border-radius: 0.8 * Theme.rem;
+        background: Store.stage-tone == "ok" ? Theme.ok : Store.stage-tone == "ng" ? Theme.ng : Store.stage-tone == "wait" ? Theme.wait-tint : Theme.accent-tint;
+        animate background { duration: Theme.d-move; }
+        Text {
+            text: Store.stage;
+            font-size: root.size * root.grown;
+            font-weight: 700;
+            color: Store.stage-tone == "ok" || Store.stage-tone == "ng" ? #ffffff : Store.stage-tone == "wait" ? Theme.wait : Theme.accent-ink;
+        }
+    }
 }
 
-// A copy of the meter's own face: the last value it sent, its mode, unit and the GOOD/NG lamps.
-component MeterTwin inherits Rectangle {
-    border-radius: 1.3 * Theme.rem;
-    background: @linear-gradient(180deg, #f3f4f6 0%, #c7ccd5 100%);
-    border-width: 2px;
-    border-color: #9aa3b1;
-    drop-shadow-blur: 10px;
-    drop-shadow-color: #0000002a;
-    drop-shadow-offset-y: 3px;
+component Cell inherits Rectangle {
+    in property <CellData> data;
+    property <string> value: root.data.value;
+    property <float> grown: 1;
+    property <bool> jump;
+    animate grown { duration: root.jump ? 0ms : Theme.d-pop; easing: cubic-bezier(0.3, 1.5, 0.5, 1); }
+    changed value => {
+        if root.data.tone != "" {
+            root.jump = true;
+            root.grown = 0.7;
+            root.jump = false;
+            root.grown = 1;
+        }
+    }
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    max-width: 24 * Theme.rem;
+    border-radius: 0.8 * Theme.rem;
+    background: root.data.tone == "ok" ? Theme.ok-tint : root.data.tone == "ng" ? Theme.ng-tint : root.data.next ? Theme.surface : Theme.inner;
+    border-width: root.data.next ? 2px : 0px;
+    border-color: Theme.accent;
+    animate background { duration: Theme.d-move; }
+    Text {
+        x: 0.75 * Theme.rem;
+        y: 0.65 * Theme.rem;
+        text: root.data.title;
+        color: Theme.faint;
+        font-size: 1.02 * Theme.rem;
+    }
+    Text {
+        // the same size in every cell, down to what "12.34" needs in a narrow one
+        property <length> size: min(Theme.t-value, (root.width - 1.3 * Theme.rem) / (0.595 * max(5, self.text.character-count) - 0.4));
+        x: 0.72 * Theme.rem;
+        y: 3.35 * Theme.rem - self.height / 2;
+        text: root.data.value;
+        color: root.data.tone == "ng" ? Theme.ng-ink : root.data.tone == "" ? Theme.faint : Theme.ink;
+        opacity: clamp(root.grown * 2.5 - 1.5, 0, 1);
+        font-size: self.size * root.grown;
+        letter-spacing: -0.03 * self.size;
+        font-weight: 600;
+    }
+    Text {
+        x: 0.75 * Theme.rem;
+        y: 4.75 * Theme.rem;
+        text: root.data.sub;
+        color: Theme.ng-ink;
+        font-size: Theme.t-small;
+        font-weight: 500;
+    }
+}
+
+// A name with its figure on one line.
+component Figure inherits Rectangle {
+    in property <string> name;
+    in property <string> value;
+    in property <color> tint: Theme.ink;
+    min-width: n.preferred-width + v.preferred-width + 0.45 * Theme.rem;
+    horizontal-stretch: 0;
+    height: 2.2 * Theme.rem;
+    n := Text {
+        x: 0;
+        y: 0.7 * Theme.rem;
+        text: root.name;
+        color: Theme.faint;
+        font-size: 1.02 * Theme.rem;
+    }
+    v := Text {
+        x: n.preferred-width + 0.45 * Theme.rem;
+        y: 0;
+        text: root.value;
+        color: root.tint;
+        font-size: 1.7 * Theme.rem;
+        font-weight: 600;
+    }
+}
+
+component CyclePanel inherits Panel {
     VerticalLayout {
-        padding: 1.0 * Theme.rem;
-        spacing: 0.8 * Theme.rem;
+        padding: 1.35 * Theme.rem;
+        padding-top: 1.25 * Theme.rem;
+        padding-bottom: 1.1 * Theme.rem;
+        spacing: 0.85 * Theme.rem;
         HorizontalLayout {
+            height: 3.4 * Theme.rem;
+            spacing: 1.1 * Theme.rem;
+            Stage { }
             Text {
-                text: "KILEWS · KTM-150";
-                font-size: 0.85 * Theme.rem;
-                font-weight: 800;
-                letter-spacing: 0.15 * Theme.rem;
-                color: Theme.subtle;
+                horizontal-stretch: 1;
+                text: Store.status-text;
+                color: Store.status-tone == "ng" && Store.stage-tone == "ok" ? Theme.ng-ink : Theme.ink;
+                // two lines hold the longest reason in the smallest window too
+                font-size: (self.text.character-count > 44 && Theme.win-width < 1250px ? 1.04 : 1.22) * Theme.rem;
+                font-weight: 500;
+                wrap: word-wrap;
+                overflow: elide;
                 vertical-alignment: center;
             }
-            Rectangle { }
-            HorizontalLayout {
-                spacing: 0.8 * Theme.rem;
-                Lamp {
-                    text: "GOOD";
-                    on: Store.lamp == "ok";
-                    color: #22c55e;
-                }
-                Lamp {
-                    text: "NG";
-                    on: Store.lamp == "ng";
-                    color: #ef4444;
-                }
+        }
+        HorizontalLayout {
+            height: 6.4 * Theme.rem;
+            spacing: 0.6 * Theme.rem;
+            for c in Store.cells: Cell {
+                data: c;
             }
         }
-        Rectangle {
-            border-radius: 0.6 * Theme.rem;
-            border-width: 3px;
-            border-color: #4b5563;
-            background: #9fb59a;
-            min-height: 8.5 * Theme.rem;
-            max-height: 10.5 * Theme.rem;
-            VerticalLayout {
-                padding: 0.7 * Theme.rem;
-                padding-left: 0.9 * Theme.rem;
-                padding-right: 0.9 * Theme.rem;
-                HorizontalLayout {
-                    spacing: 0.6 * Theme.rem;
-                    Seg {
-                        text: "PP";
-                        on: Store.lcd-mode == "PP";
-                    }
-                    Seg {
-                        text: "PD";
-                        on: false;
-                    }
-                    Seg {
-                        text: "C";
-                        on: Store.lcd-mode == "C";
-                    }
-                    Seg {
-                        text: "TRACK";
-                        on: false;
-                    }
-                    Rectangle { }
-                    Seg {
-                        text: "MEM";
-                        on: Store.lcd-mem;
-                    }
-                }
-                if Store.lcd-note != "": Rectangle {
-                    height: 1.5 * Theme.rem;
-                    border-radius: 0.3 * Theme.rem;
-                    background: #b91c1c;
-                    Text {
-                        text: Store.lcd-note;
-                        color: #ffffff;
-                        font-size: 0.78 * Theme.rem;
-                        font-weight: 800;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-                Text {
-                    vertical-stretch: 1;
-                    text: Store.lcd;
-                    font-family: Theme.mono;
-                    font-weight: 700;
-                    font-size: 4.4 * Theme.rem;
-                    color: #13230f;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                }
-                HorizontalLayout {
-                    spacing: 0.8 * Theme.rem;
-                    alignment: end;
-                    Seg {
-                        text: "lbf·in";
-                        on: Store.lcd-unit == 0;
-                    }
-                    Seg {
-                        text: "kgf·cm";
-                        on: Store.lcd-unit == 1;
-                    }
-                    Seg {
-                        text: "N·m";
-                        on: Store.lcd-unit == 2;
-                    }
-                }
+        HorizontalLayout {
+            spacing: 1.5 * Theme.rem;
+            alignment: start;
+            Figure {
+                name: "Average";
+                // the next figures stay where they are while the average comes and goes
+                min-width: 9.4 * Theme.rem;
+                value: Store.average;
+            }
+            Figure {
+                name: "OK today";
+                value: Store.today-ok;
+                tint: Theme.ok;
+            }
+            Figure {
+                name: "NG today";
+                value: Store.today-ng;
+                tint: Store.today-ng == "0" ? Theme.ink : Theme.ng-ink;
             }
         }
-        Rectangle {
-            background: Theme.surface;
-            border-radius: 0.7 * Theme.rem;
-            border-width: 1px;
-            border-color: Theme.line;
+        Text {
             vertical-stretch: 1;
-            ListView {
-                x: 0.4 * Theme.rem;
-                y: 0.4 * Theme.rem;
-                width: parent.width - 0.8 * Theme.rem;
-                height: parent.height - 0.8 * Theme.rem;
-                for f in Store.twin-facts: Rectangle {
-                    height: 1.85 * Theme.rem;
-                    HorizontalLayout {
-                        padding-left: 0.3 * Theme.rem;
-                        padding-right: 0.9 * Theme.rem;
-                        spacing: 0.5 * Theme.rem;
-                        Text {
-                            text: f.name;
-                            color: Theme.faint;
-                            font-size: 0.82 * Theme.rem;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            horizontal-stretch: 1;
-                            text: f.value;
-                            color: f.tone == "" ? Theme.ink : Theme.tone(f.tone);
-                            font-size: 0.82 * Theme.rem;
-                            font-weight: 700;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                    Rectangle {
-                        y: parent.height - 1px;
-                        height: 1px;
-                        background: Theme.line-soft;
-                    }
+            min-height: 0px;
+            preferred-height: 0px;
+            text: Store.status-detail;
+            wrap: word-wrap;
+            color: Theme.faint;
+            font-size: 0.95 * Theme.rem;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 0.6 * Theme.rem;
+            VerticalLayout {
+                alignment: center;
+                if Store.xml-note != "": Chip {
+                    text: Store.xml-note;
+                    tone: "wait";
                 }
             }
-        }
-    }
-}
-
-component BoxTile inherits Rectangle {
-    in property <BoxData> data;
-    property <bool> solid: data.tone == "avg-ok" || data.tone == "avg-ng";
-    property <color> fg: solid ? #ffffff : Theme.ink;
-    horizontal-stretch: 1;
-    border-radius: Theme.r-lg;
-    background: !data.active ? Theme.inner
-        : data.tone == "ok" ? Theme.ok-tint
-        : data.tone == "ng" ? Theme.ng-tint
-        : data.tone == "avg-ok" ? Theme.ok
-        : data.tone == "avg-ng" ? Theme.ng
-        : Theme.surface;
-    border-width: data.current ? 3px : 1px;
-    border-color: data.current ? Theme.accent : data.tone == "ng" ? Theme.ng : Theme.line;
-    opacity: data.active ? 1 : 0.45;
-    VerticalLayout {
-        padding: 0.5 * Theme.rem;
-        spacing: 0.05 * Theme.rem;
-        alignment: center;
-        Text {
-            text: root.data.title;
-            font-size: 0.85 * Theme.rem;
-            font-weight: 800;
-            color: root.solid ? #ffffff : Theme.subtle;
-            horizontal-alignment: center;
-        }
-        Text {
-            text: root.data.value;
-            font-family: Theme.mono;
-            font-size: 2.0 * Theme.rem;
-            font-weight: 700;
-            color: root.data.tone == "ng" ? Theme.ng : root.fg;
-            horizontal-alignment: center;
-        }
-        Text {
-            text: root.data.sub;
-            font-size: 0.72 * Theme.rem;
-            color: root.solid ? #ffffffd0 : Theme.faint;
-            horizontal-alignment: center;
-            overflow: elide;
+            Rectangle { }
+            Btn {
+                text: "Undo last";
+                clicked => {
+                    Store.undo-box();
+                }
+            }
+            Btn {
+                text: "Reset cycle";
+                clicked => {
+                    Store.reset-cycle();
+                }
+            }
         }
     }
 }
 
 // One screwdriver SN box. All three are always there (so the cursor can go to one the moment the
 // station needs it); those the station does not use take no room and cannot be reached.
-component SnBox inherits HorizontalLayout {
+component SnRow inherits Row {
     in property <int> slot;
     in-out property <string> text;
     in property <string> taken-sn;
@@ -252,265 +365,139 @@ component SnBox inherits HorizontalLayout {
         // a scan replaces what the box shows
         field.select-all();
     }
+    label: Store.sn-count == 1 ? "Screwdriver SN" : "Screwdriver " + root.slot + " SN";
     visible: root.used;
-    // the gap to the box before it, added to the widths so that all boxes come out equal
-    property <length> gap: root.used && root.slot > 1 ? 0.6 * Theme.rem : 0px;
-    padding-left: root.gap;
-    horizontal-stretch: root.used ? 1 : 0;
-    min-width: root.used ? 8 * Theme.rem + root.gap : 0px;
-    preferred-width: root.used ? 14 * Theme.rem + root.gap : 0px;
-    max-width: root.used ? 10000px : 0px;
-    VerticalLayout {
-        spacing: 0.25 * Theme.rem;
-        Label {
-            text: (Store.sn-count == 1 ? "SCREWDRIVER SN" : "SCREWDRIVER " + root.slot + " SN") + (root.taken ? " · TAKEN" : " · TYPE");
-            color: root.taken ? Theme.ok : Theme.wait;
-            overflow: elide;
+    vertical-stretch: root.used ? 1 : 0;
+    min-height: root.used ? Theme.control : 0px;
+    preferred-height: self.min-height;
+    max-height: root.used ? 10000px : 0px;
+    field := Input {
+        enabled: root.used;
+        text <=> root.text;
+        tone: root.taken ? "ok" : Store.bar-on ? "wait" : "";
+        placeholder: "Scan SN";
+        accepted(t) => {
+            Store.sn-entered(root.slot - 1, t);
         }
-        field := LineEdit {
-            vertical-stretch: 1;
-            min-width: 0px;
-            enabled: root.used;
-            text <=> root.text;
-            placeholder-text: Store.sn-count == 1 ? "Type the screwdriver SN" : "Type SN " + root.slot;
-            accepted(t) => {
-                Store.sn-entered(root.slot - 1, t);
-            }
-            changed has-focus => {
-                if self.has-focus {
-                    Store.sn-cursor = root.slot - 1;
-                } else if Store.sn-cursor == root.slot - 1 {
-                    Store.sn-cursor = -1;
-                }
+        changed has-focus => {
+            if self.has-focus {
+                Store.sn-cursor = root.slot - 1;
+            } else if Store.sn-cursor == root.slot - 1 {
+                Store.sn-cursor = -1;
             }
         }
     }
 }
 
+component PickRow inherits Row {
+    in property <int> level;
+    in-out property <string> text;
+    out property <length> fx: pick.fx;
+    out property <length> fy: pick.fy;
+    out property <length> fw: pick.fw;
+    out property <length> fh: pick.fh;
+    vertical-stretch: 1;
+    min-height: Theme.control;
+    preferred-height: self.min-height;
+    pick := SearchPick {
+        text <=> root.text;
+        open: Store.search-level == root.level;
+        typed(t) => {
+            Store.search(root.level, t);
+        }
+        focused => {
+            Store.search(root.level, "");
+        }
+        accepted => {
+            Store.search-accept(root.level);
+        }
+    }
+}
+
 export component LivePage inherits Rectangle {
+    property <length> inside: self.width - 2 * Theme.pad;
     VerticalLayout {
         padding: Theme.pad;
+        padding-top: Theme.gap;
+        padding-bottom: 1.1 * Theme.rem;
         spacing: Theme.gap;
-        // ---- selection + fixed values
-        Rectangle {
-            background: Theme.surface;
-            border-radius: Theme.r-lg;
-            border-width: 1px;
-            border-color: Theme.line;
-            VerticalLayout {
-                padding: 0.7 * Theme.rem;
-                spacing: 0.6 * Theme.rem;
-              HorizontalLayout {
-                spacing: 0.8 * Theme.rem;
-                bu := SearchPick {
-                    horizontal-stretch: 1;
-                    min-width: 8 * Theme.rem;
-                    preferred-width: 14 * Theme.rem;
-                    label: "BU";
-                    text <=> Store.bu-text;
-                    open: Store.search-level == 0;
-                    typed(t) => {
-                        Store.search(0, t);
-                    }
-                    focused => {
-                        Store.search(0, "");
-                    }
-                    accepted => {
-                        Store.search-accept(0);
-                    }
-                }
-                md := SearchPick {
-                    horizontal-stretch: 1;
-                    min-width: 8 * Theme.rem;
-                    preferred-width: 14 * Theme.rem;
-                    label: "MODEL";
-                    text <=> Store.model-text;
-                    open: Store.search-level == 1;
-                    typed(t) => {
-                        Store.search(1, t);
-                    }
-                    focused => {
-                        Store.search(1, "");
-                    }
-                    accepted => {
-                        Store.search-accept(1);
-                    }
-                }
-                st := SearchPick {
-                    horizontal-stretch: 1;
-                    min-width: 8 * Theme.rem;
-                    preferred-width: 14 * Theme.rem;
-                    label: "STATION";
-                    text <=> Store.station-text;
-                    open: Store.search-level == 2;
-                    typed(t) => {
-                        Store.search(2, t);
-                    }
-                    focused => {
-                        Store.search(2, "");
-                    }
-                    accepted => {
-                        Store.search-accept(2);
-                    }
-                }
-                // the station's jig: fixed by the program, so a box to read, not to type in
+        HorizontalLayout {
+            height: 23 * Theme.rem;
+            spacing: Theme.gap;
+            LiveValue {
+                width: clamp(0.295 * root.inside, 23.2 * Theme.rem, 32 * Theme.rem);
+            }
+            CyclePanel {
+                horizontal-stretch: 1;
+                max-width: 1000 * Theme.rem;
+                min-width: 0px;
+                preferred-width: 0px;
+            }
+            Panel {
+                width: 26 * Theme.rem;
                 VerticalLayout {
-                    horizontal-stretch: 1;
-                    min-width: 8 * Theme.rem;
-                    preferred-width: clamp(jt.preferred-width + 2 * Theme.rem, 11 * Theme.rem, 40 * Theme.rem);
-                    spacing: 0.25 * Theme.rem;
-                    Label {
-                        text: "JIG NAME";
+                    padding: 1.1 * Theme.rem;
+                    padding-top: 0.9 * Theme.rem;
+                    padding-bottom: 0.9 * Theme.rem;
+                    bu := PickRow {
+                        label: "BU";
+                        level: 0;
+                        text <=> Store.bu-text;
                     }
-                    Rectangle {
+                    md := PickRow {
+                        label: "Model";
+                        level: 1;
+                        text <=> Store.model-text;
+                    }
+                    st := PickRow {
+                        label: "Station";
+                        level: 2;
+                        text <=> Store.station-text;
+                    }
+                    // the station's jig: fixed by the program, so words to read, not a box to type in
+                    Row {
+                        label: "Jig name";
                         vertical-stretch: 1;
-                        background: Theme.inner;
-                        border-radius: Theme.r-sm;
-                        border-width: 1px;
-                        border-color: Theme.line;
-                        jt := Text {
-                            x: 0.7 * Theme.rem;
-                            width: parent.width - 1.4 * Theme.rem;
-                            height: parent.height;
-                            text: Store.jig-text;
-                            color: Store.jig-set ? Theme.ink : Theme.faint;
-                            vertical-alignment: center;
-                            overflow: elide;
+                        min-height: Theme.control;
+                        preferred-height: self.min-height;
+                        HorizontalLayout {
+                            padding-left: 0.8 * Theme.rem;
+                            Text {
+                                text: Store.jig-text;
+                                color: Store.jig-set ? Theme.ink : Theme.faint;
+                                font-size: Theme.t-body;
+                                font-weight: Store.jig-set ? 600 : 400;
+                                overflow: elide;
+                            }
                         }
                     }
-                }
-              }
-              HorizontalLayout {
-                spacing: 0.6 * Theme.rem;
-                HorizontalLayout {
-                    spacing: 0;
-                    horizontal-stretch: Store.sn-count * 2;
-                    b1 := SnBox {
+                    b1 := SnRow {
                         slot: 1;
                         text <=> Store.sn-text-1;
                         taken-sn: Store.sn-taken-1;
                     }
-                    b2 := SnBox {
+                    b2 := SnRow {
                         slot: 2;
                         text <=> Store.sn-text-2;
                         taken-sn: Store.sn-taken-2;
                     }
-                    b3 := SnBox {
+                    b3 := SnRow {
                         slot: 3;
                         text <=> Store.sn-text-3;
                         taken-sn: Store.sn-taken-3;
                     }
                 }
-                for f[i] in Store.fixed: Tile {
-                    name: f.name;
-                    value: f.value;
-                    hue: i == 0 ? Theme.teal : i == 1 ? Theme.accent : i == 4 ? Theme.violet : Theme.ng;
-                }
-              }
             }
         }
-        HorizontalLayout {
-            spacing: Theme.gap;
+        Card {
             vertical-stretch: 1;
-            MeterTwin {
-                width: 21 * Theme.rem;
+            title: Store.trend-title;
+            action: "Download CSV";
+            action-enabled: Store.trend-any;
+            action-clicked => {
+                Store.export-last30();
             }
-            VerticalLayout {
-                spacing: Theme.gap;
-                horizontal-stretch: 1;
-                HorizontalLayout {
-                    spacing: 0.6 * Theme.rem;
-                    height: 6.2 * Theme.rem;
-                    for b in Store.boxes: BoxTile {
-                        data: b;
-                    }
-                }
-                // ---- verdict banner
-                Rectangle {
-                    height: 3.8 * Theme.rem;
-                    border-radius: Theme.r-lg;
-                    background: Store.verdict == "OK" ? Theme.ok : Store.verdict == "NG" ? Theme.ng : Theme.surface;
-                    border-width: Store.verdict == "" ? 1px : 0px;
-                    border-color: Theme.line;
-                    HorizontalLayout {
-                        padding-left: 1.0 * Theme.rem;
-                        padding-right: 0.7 * Theme.rem;
-                        spacing: 1.0 * Theme.rem;
-                        Text {
-                            text: Store.verdict != "" ? Store.verdict : Store.stage;
-                            font-size: Store.verdict != "" ? 2.2 * Theme.rem : 1.3 * Theme.rem;
-                            font-weight: 900;
-                            letter-spacing: 0.1 * Theme.rem;
-                            color: Store.verdict != "" ? #ffffff : Theme.accent;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            horizontal-stretch: 1;
-                            text: Store.status-text;
-                            // three SNs make it long: smaller, and cut at the end, never out of the banner
-                            font-size: (self.text.character-count > 130 ? 0.8 : 0.95) * Theme.rem;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                            overflow: elide;
-                            color: Store.verdict != "" ? #ffffff : Theme.tone(Store.status-tone);
-                            vertical-alignment: center;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            HorizontalLayout {
-                                spacing: 0.5 * Theme.rem;
-                                Btn {
-                                    text: "Undo last";
-                                    kind: Store.verdict != "" ? "dark" : "plain";
-                                    clicked => {
-                                        Store.undo-box();
-                                    }
-                                }
-                                Btn {
-                                    text: "Reset cycle";
-                                    kind: Store.verdict != "" ? "dark" : "plain";
-                                    clicked => {
-                                        Store.reset-cycle();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: Theme.gap;
-                    vertical-stretch: 1;
-                    Card {
-                        title: "THIS CYCLE";
-                        hue: Theme.accent;
-                        tall-head: true;
-                        // the least widths keep the 1 : 2.8 of the stretch
-                        horizontal-stretch: 1;
-                        preferred-width: 0px;
-                        min-width: 10 * Theme.rem;
-                        Chart {
-                            chart-id: "cycle";
-                            data: Store.ch-cycle;
-                        }
-                    }
-                    Card {
-                        title: "AVERAGE TORQUE · LAST 30 CYCLES OF THIS STATION";
-                        hue: Theme.orange;
-                        action: "Download CSV";
-                        action-enabled: Store.trend-any;
-                        action-clicked => {
-                            Store.export-last30();
-                        }
-                        horizontal-stretch: 2.8;
-                        preferred-width: 0px;
-                        min-width: 28 * Theme.rem;
-                        Chart {
-                            chart-id: "trend";
-                            data: Store.ch-trend;
-                        }
-                    }
-                }
-            }
+            LiveChart { }
         }
     }
     // ---- the cursor in the SN boxes
@@ -538,62 +525,19 @@ export component LivePage inherits Rectangle {
             self.running = false;
         }
     }
-    // ---- the search list under the active picker (drawn over the page)
-    property <length> lx: (Store.search-level == 0 ? bu.fx : Store.search-level == 1 ? md.fx : st.fx) - root.absolute-position.x;
-    property <length> ly: (Store.search-level == 0 ? bu.fy : Store.search-level == 1 ? md.fy : st.fy) - root.absolute-position.y
-        + (Store.search-level == 0 ? bu.fh : Store.search-level == 1 ? md.fh : st.fh) + 4px;
-    property <length> lw: max(Store.search-level == 0 ? bu.fw : Store.search-level == 1 ? md.fw : st.fw, 16 * Theme.rem);
-    if Store.search-level >= 0: TouchArea {
-        clicked => {
+    // ---- the search list under the active picker
+    if Store.search-level >= 0: SearchList {
+        items: Store.search-items;
+        note: Store.search-note;
+        below-x: (Store.search-level == 0 ? bu.fx : Store.search-level == 1 ? md.fx : st.fx) - root.absolute-position.x;
+        below-y: (Store.search-level == 0 ? bu.fy : Store.search-level == 1 ? md.fy : st.fy) - root.absolute-position.y;
+        below-h: bu.fh;
+        field-w: bu.fw;
+        picked(i) => {
+            Store.search-pick(Store.search-level, i);
+        }
+        closed => {
             Store.search-close();
         }
     }
-    if Store.search-level >= 0: Rectangle {
-        x: root.lx;
-        y: root.ly;
-        width: root.lw;
-        height: min(max(Store.search-items.length, 1) * 2.3 * Theme.rem + 0.8 * Theme.rem, 20 * Theme.rem);
-        background: Theme.surface;
-        border-radius: Theme.r-md;
-        border-width: 1px;
-        border-color: Theme.line;
-        drop-shadow-blur: 16px;
-        drop-shadow-color: #0004;
-        drop-shadow-offset-y: 4px;
-        clip: true;
-        ListView {
-            x: 0.4 * Theme.rem;
-            y: 0.4 * Theme.rem;
-            width: parent.width - 0.8 * Theme.rem;
-            height: parent.height - 0.8 * Theme.rem;
-            for item[i] in Store.search-items: Rectangle {
-                height: 2.3 * Theme.rem;
-                border-radius: Theme.r-sm;
-                background: ita.has-hover ? Theme.blue-tint : transparent;
-                Text {
-                    x: 0.7 * Theme.rem;
-                    width: parent.width - 1.4 * Theme.rem;
-                    height: parent.height;
-                    text: item;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    color: Theme.ink;
-                }
-                ita := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        Store.search-pick(Store.search-level, i);
-                    }
-                }
-            }
-        }
-        if Store.search-items.length == 0: Text {
-            x: 0.9 * Theme.rem;
-            height: parent.height;
-            text: Store.search-note;
-            color: Theme.faint;
-            vertical-alignment: center;
-        }
-    }
-
 }

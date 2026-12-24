@@ -2,14 +2,14 @@
 
 use chrono::{DateTime, Local};
 
-pub const OK: u32 = 0x16a34a;
-pub const NG: u32 = 0xdc2626;
-pub const BLUE: u32 = 0x0369a1;
-pub const SET: u32 = 0x2563eb;
-pub const AVE: u32 = 0xea580c;
-pub const GREY: u32 = 0x94a3b8;
-pub const LABEL: u32 = 0x4b5563;
-pub const VIOLET: u32 = 0x7c3aed;
+// the colours of theme.slint: red only for NG, blue for the values, greys for the rest
+pub const NG: u32 = 0xd92b2b;
+pub const NG_TEXT: u32 = 0xb91f1f;
+pub const BLUE: u32 = 0x0a66ff;
+pub const BLUE_SOFT: u32 = 0x9dc1ff;
+pub const INK: u32 = 0x17191c;
+pub const LABEL: u32 = 0x5d636b;
+pub const RULE: u32 = 0xd3d7db;
 
 pub struct Stroke {
     pub path: String,
@@ -26,11 +26,20 @@ pub struct Label {
     /// 0 below y, 1 centred on y, 2 above y
     pub valign: i32,
     pub color: u32,
+    pub strong: bool,
+}
+
+impl Label {
+    fn new(x: f32, y: f32, text: String, halign: i32, valign: i32, color: u32) -> Label {
+        Label { x, y, text, halign, valign, color, strong: false }
+    }
 }
 
 #[derive(Default)]
 pub struct Scene {
     pub grid: String,
+    /// the area under a line, filled with a soft fade
+    pub fill: String,
     pub band: Option<[f32; 4]>,
     pub strokes: Vec<Stroke>,
     pub dots: Vec<(f32, f32, f32, u32)>,
@@ -38,6 +47,11 @@ pub struct Scene {
     pub labels: Vec<Label>,
     pub empty: Option<String>,
 }
+
+/// Room at the right for "Low 100.00".
+const NAMES: f32 = 78.0;
+/// Between the plot and those names.
+const GAP: f32 = 7.0;
 
 /// Limits drawn on a chart: the green band and the three lines.
 #[derive(Clone, Copy)]
@@ -59,16 +73,13 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(w: f32, h: f32, x: (f64, f64), y: (f64, f64)) -> Frame {
-        Frame::with_right(w, h, x, y, 14.0)
-    }
     /// `r`: room on the right for the limit names
-    fn with_right(w: f32, h: f32, x: (f64, f64), y: (f64, f64), r: f32) -> Frame {
-        Frame::with_margins(w, h, x, y, r, 22.0)
+    fn new(w: f32, h: f32, x: (f64, f64), y: (f64, f64), r: f32) -> Frame {
+        Frame::with_margins(w, h, x, y, 48.0, r, 24.0)
     }
-    /// `r` as above, `b`: room under the axis
-    fn with_margins(w: f32, h: f32, x: (f64, f64), y: (f64, f64), r: f32, b: f32) -> Frame {
-        let (l, t) = (44.0, 12.0);
+    /// `l` and `r`: room at the left and at the right, `b`: under the axis
+    fn with_margins(w: f32, h: f32, x: (f64, f64), y: (f64, f64), l: f32, r: f32, b: f32) -> Frame {
+        let t = 12.0;
         Frame { l, t, w: (w - l - r).max(10.0), h: (h - t - b).max(10.0), x0: x.0, x1: x.1, y0: y.0, y1: y.1 }
     }
     fn px(&self, x: f64) -> f32 {
@@ -148,7 +159,7 @@ fn grid_y(sc: &mut Scene, f: &Frame) {
     while v <= f.y1 + 1e-9 {
         let y = f.py(v);
         g.push_str(&format!("M {:.1} {:.1} L {:.1} {:.1} ", f.l, y, f.right(), y));
-        sc.labels.push(Label { x: f.l - 6.0, y, text: format!("{:.*}", d, v), halign: 2, valign: 1, color: LABEL });
+        sc.labels.push(Label::new(f.l - 6.0, y, format!("{:.*}", d, v), 2, 1, LABEL));
         v += step;
     }
     g.push_str(&format!("M {:.1} {:.1} L {:.1} {:.1} ", f.l, f.bottom(), f.right(), f.bottom()));
@@ -159,15 +170,14 @@ fn limits(sc: &mut Scene, f: &Frame, lim: Option<Limits>, with_set: bool) {
     let Some(l) = lim else { return };
     let (a, b) = (f.py(l.max), f.py(l.low));
     sc.band = Some([f.l, a, f.w, (b - a).max(1.0)]);
-    for (v, name, color) in [(l.max, "HI", NG), (l.low, "LOW", NG)] {
-        let y = f.py(v);
-        sc.strokes.push(Stroke { path: dashed(f.l, f.right(), y, 6.0, 4.0), color, width: 1.2 });
-        sc.labels.push(Label { x: f.right() + 5.0, y, text: format!("{} {:.2}", name, v), halign: 0, valign: 1, color });
-    }
+    let mut names = vec![(l.max, "Hi", NG, NG_TEXT), (l.low, "Low", NG, NG_TEXT)];
     if with_set {
-        let y = f.py(l.set);
-        sc.strokes.push(Stroke { path: dashed(f.l, f.right(), y, 2.0, 3.0), color: SET, width: 1.2 });
-        sc.labels.push(Label { x: f.right() + 5.0, y, text: format!("SET {:.2}", l.set), halign: 0, valign: 1, color: SET });
+        names.push((l.set, "Set", LABEL, LABEL));
+    }
+    for (v, name, color, text) in names {
+        let y = f.py(v);
+        sc.strokes.push(Stroke { path: dashed(f.l, f.right(), y, 4.0, 5.0), color, width: 1.0 });
+        sc.labels.push(Label::new(f.right() + GAP, y, format!("{} {:.2}", name, v), 0, 1, text));
     }
 }
 
@@ -189,113 +199,98 @@ fn spread_margin_labels(sc: &mut Scene, x: f32, gap: f32, floor: f32) {
     }
 }
 
-fn empty(w: f32, h: f32, note: &str) -> Scene {
-    let _ = (w, h);
-    Scene { grid: "M 0 0".into(), empty: Some(note.into()), ..Default::default() }
+/// A path that draws nothing.
+pub const NOTHING: &str = "M 0 0";
+
+fn empty(note: &str) -> Scene {
+    Scene { grid: NOTHING.into(), empty: Some(note.into()), ..Default::default() }
 }
 
-/// The current cycle: one column per box (count of them), value on top, the average line.
-pub fn cycle(w: f32, h: f32, values: &[f64], count: usize, lim: Option<Limits>, ave: Option<f64>) -> Scene {
-    if lim.is_none() {
-        return empty(w, h, "Select BU, Model and Station");
+/// A run of values (cycle averages) with OK/NG dots and the limit band.
+pub fn trend(w: f32, h: f32, values: &[f64], oks: &[bool], lim: Option<Limits>, note: &str) -> Scene {
+    if values.is_empty() {
+        return empty(note);
     }
-    let count = count.max(1);
-    let (y0, y1) = y_range(values, lim);
-    let f = Frame::with_right(w, h, (0.0, count as f64), (y0, y1), 66.0);
+    let n = values.len();
+    let f = Frame::new(w, h, (-0.5, n as f64 - 0.5), y_range(values, lim), if lim.is_some() { NAMES } else { 14.0 });
     let mut sc = Scene::default();
     grid_y(&mut sc, &f);
     limits(&mut sc, &f, lim, true);
-    let l = lim.unwrap();
-    let slot = f.w / count as f32;
-    let bw = (slot * 0.56).min(70.0);
-    // narrow chart: plain numbers under the bars and no value labels on top
-    let roomy = slot >= 38.0;
-    for i in 0..count {
-        let cx = f.l + slot * (i as f32 + 0.5);
-        let name = if roomy {
-            ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th"].get(i).map(|s| s.to_string()).unwrap_or_else(|| (i + 1).to_string())
-        } else {
-            (i + 1).to_string()
-        };
-        sc.labels.push(Label { x: cx, y: f.bottom() + 4.0, text: name, halign: 1, valign: 0, color: LABEL });
-        if let Some(v) = values.get(i) {
-            let top = f.py(*v);
-            let base = f.py(y0.max(0.0).min(*v));
-            let ok = crate::cycle::judge(*v, l.low, l.max);
-            sc.bars.push(([cx - bw / 2.0, top, bw, (base - top).max(2.0)], if ok { OK } else { NG }));
-            if roomy {
-                sc.labels.push(Label { x: cx, y: top - 3.0, text: format!("{:.2}", v), halign: 1, valign: 2, color: 0x111827 });
-            }
-        } else {
-            let y = f.bottom();
-            sc.strokes.push(Stroke { path: dashed(cx - bw / 2.0, cx + bw / 2.0, y - 1.0, 4.0, 3.0), color: GREY, width: 2.0 });
-        }
-    }
-    if let Some(a) = ave {
-        let y = f.py(a);
-        sc.strokes.push(Stroke { path: line(&[(f.l, y), (f.right(), y)]), color: AVE, width: 2.0 });
-        sc.labels.push(Label { x: f.right() + 5.0, y, text: format!("AVE {:.2}", a), halign: 0, valign: 1, color: AVE });
-    }
-    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0, f32::INFINITY);
-    sc
-}
-
-/// What every trend shows above its axis: the grid, the limits, the line and its OK/NG dots.
-fn trend_scene(f: &Frame, values: &[f64], oks: &[bool], lim: Option<Limits>) -> Scene {
-    let n = values.len();
-    let mut sc = Scene::default();
-    grid_y(&mut sc, f);
-    limits(&mut sc, f, lim, true);
     let pts: Vec<(f32, f32)> = values.iter().enumerate().map(|(i, v)| (f.px(i as f64), f.py(*v))).collect();
-    sc.strokes.push(Stroke { path: line(&pts), color: BLUE, width: 1.6 });
+    sc.strokes.push(Stroke { path: line(&pts), color: BLUE, width: 1.8 });
     let r = if n > 120 { 3.0 } else if n > 40 { 4.5 } else { 7.0 };
     for (i, p) in pts.iter().enumerate() {
         let ok = oks.get(i).copied().unwrap_or(true);
         sc.dots.push((p.0, p.1, if ok { r } else { r + 3.0 }, if ok { BLUE } else { NG }));
     }
+    let step = ((n as f64) / 6.0).ceil().max(1.0) as usize;
+    for i in (0..n).step_by(step) {
+        sc.labels.push(Label::new(f.px(i as f64), f.bottom() + 4.0, (i + 1).to_string(), 1, 0, LABEL));
+    }
+    spread_margin_labels(&mut sc, f.right() + GAP, 17.0, f32::INFINITY);
     sc
 }
 
-/// A run of values (cycle averages or single readings) with OK/NG dots and the limit band.
-pub fn trend(w: f32, h: f32, values: &[f64], oks: &[bool], lim: Option<Limits>, note: &str) -> Scene {
-    if values.is_empty() {
-        return empty(w, h, note);
+/// A smooth curve through the points, as SVG path commands after the first point. Between two
+/// points it never leaves their heights (monotone cubic), so it shows no value that was not there.
+fn curve(p: &[(f32, f32)]) -> String {
+    let n = p.len();
+    if n < 2 {
+        return String::new();
     }
-    let n = values.len();
-    let f = Frame::with_right(w, h, (-0.5, n as f64 - 0.5), y_range(values, lim), if lim.is_some() { 66.0 } else { 14.0 });
-    let mut sc = trend_scene(&f, values, oks, lim);
-    let step = ((n as f64) / 6.0).ceil().max(1.0) as usize;
-    for i in (0..n).step_by(step) {
-        sc.labels.push(Label { x: f.px(i as f64), y: f.bottom() + 4.0, text: (i + 1).to_string(), halign: 1, valign: 0, color: LABEL });
+    let slope: Vec<f32> = p.windows(2).map(|q| (q[1].1 - q[0].1) / (q[1].0 - q[0].0).max(0.01)).collect();
+    // flat at a peak and at both ends, else the harmonic mean of the slopes beside the point
+    let at = |i: usize| -> f32 {
+        if i == 0 || i == n - 1 {
+            return 0.0;
+        }
+        let (a, b) = (slope[i - 1], slope[i]);
+        if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) }
+    };
+    let mut s = String::new();
+    for i in 0..n - 1 {
+        let ((x0, y0), (x1, y1)) = (p[i], p[i + 1]);
+        let d = (x1 - x0) / 3.0;
+        s.push_str(&format!("C {:.1} {:.2} {:.1} {:.2} {:.1} {:.2} ", x0 + d, y0 + at(i) * d, x1 - d, y1 - at(i + 1) * d, x1, y1));
     }
-    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0, f32::INFINITY);
-    sc
+    s
+}
+
+/// Live's chart in two layers: `base` stands still, `run` (the curve, its points and their dates)
+/// moves `step` to the left when a cycle is added.
+pub struct LiveScene {
+    pub base: Scene,
+    pub run: Scene,
+    pub step: f32,
+    /// where the plot ends and the names of the limits begin
+    pub right: f32,
 }
 
 /// About how wide one character of a chart label is, and how high its line, in font sizes.
-const CHAR_W: f32 = 0.56;
-const LINE_H: f32 = 1.35;
+const CHAR_W: f32 = 0.6;
+const LINE_H: f32 = 1.3;
 
-/// Like `trend`, with the date over the time under every point. Labels wider than the room of one
-/// point go in two or more tiers, each with a thin tick from the axis; when the tiers would take
-/// more than half the height only every k-th point has a label, always the last one.
-/// `font`: the size of the chart's labels in px.
-pub fn trend_dated(w: f32, h: f32, font: f32, values: &[f64], oks: &[bool], times: &[DateTime<Local>], lim: Option<Limits>, note: &str) -> Scene {
+/// The averages of the last cycles, with the date over the time under every point. Labels wider
+/// than the room of one point go in two or more tiers, each with a thin tick from the plot; when
+/// the tiers would take more than half the height only every k-th point has a label, always the
+/// last one. `font`: the size of the chart's labels in px.
+pub fn live(w: f32, h: f32, font: f32, values: &[f64], oks: &[bool], times: &[DateTime<Local>], lim: Option<Limits>, note: &str) -> LiveScene {
     if values.is_empty() {
-        return empty(w, h, note);
+        return LiveScene { base: empty(note), run: Scene::default(), step: 0.0, right: 0.0 };
     }
     let n = values.len();
     let texts: Vec<[String; 2]> = times.iter().take(n).map(|t| [t.format("%-d %b").to_string(), t.format("%H:%M").to_string()]).collect();
     let chars = texts.iter().flatten().map(|t| t.chars().count()).max().unwrap_or(0);
     let (label_w, line_h) = (chars as f32 * CHAR_W * font, LINE_H * font);
-    // the limit names, in capitals, are a little wider
     let right = match lim {
-        Some(l) => (7.0 + format!("LOW {:.2}", l.max).len() as f32 * 0.6 * font).max(66.0),
+        Some(l) => GAP + 2.0 + format!("Low {:.2}", l.max).len() as f32 * CHAR_W * font,
         None => label_w.max(14.0),
     };
-    // the first tier starts below the lower half of a value printed at the axis
+    // the first tier starts below the lower half of a limit name at the bottom of the plot
     let (gap, tier_h) = (line_h / 2.0 + 2.0, 2.0 * line_h + 4.0);
-    let slot = (w - 44.0 - right).max(10.0) / n as f32;
+    // the first label starts inside the chart
+    let left = (label_w / 2.0 + 2.0 - (w - right).max(10.0) / n as f32 / 2.2).max(4.0);
+    let slot = (w - left - right).max(10.0) / n as f32;
     // labels side by side in one tier are at least this many points apart
     let apart = ((label_w + 4.0) / slot).ceil().max(1.0) as usize;
     let most = ((h / 2.0 - gap) / tier_h).floor().max(1.0) as usize;
@@ -306,12 +301,29 @@ pub fn trend_dated(w: f32, h: f32, font: f32, values: &[f64], oks: &[bool], time
         every = apart.div_ceil(most);
     }
     let under = gap + tiers as f32 * tier_h;
-    let f = Frame::with_margins(w, h, (-0.5, n as f64 - 0.5), y_range(values, lim), right, under);
-    let mut sc = trend_scene(&f, values, oks, lim);
-    spread_margin_labels(&mut sc, f.right() + 5.0, line_h.max(13.0), f.bottom());
+    let f = Frame::with_margins(w, h, (-0.5, n as f64 - 0.5), y_range(values, lim), left, right, under);
+    let mut base = Scene { grid: NOTHING.into(), ..Default::default() };
+    limits(&mut base, &f, lim, true);
+    spread_margin_labels(&mut base, f.right() + GAP, line_h.max(13.0), f.bottom());
+
+    let mut run = Scene { grid: NOTHING.into(), ..Default::default() };
+    let pts: Vec<(f32, f32)> = values.iter().enumerate().map(|(i, v)| (f.px(i as f64), f.py(*v))).collect();
+    let path = format!("M {:.1} {:.2} {}", pts[0].0, pts[0].1, curve(&pts));
+    if n > 1 {
+        run.fill = format!("{}L {:.1} {:.1} L {:.1} {:.1} Z", path, pts[n - 1].0, f.bottom(), pts[0].0, f.bottom());
+    }
+    // sizes follow the font (11 px at 1366 x 768)
+    let k = (font / 11.0).clamp(0.85, 1.4);
+    run.strokes.push(Stroke { path, color: BLUE, width: 2.5 * k });
+    for (i, p) in pts.iter().enumerate() {
+        let ok = oks.get(i).copied().unwrap_or(true);
+        let size = if !ok { 15.0 } else if i == n - 1 { 14.0 } else { 10.0 };
+        run.dots.push((p.0, p.1, size * k, if ok { BLUE } else { NG }));
+    }
+    let scene = |run: Scene| LiveScene { base, run, step: slot, right: f.right() + GAP - 1.0 };
     if f.bottom() + under > h + 0.5 || f.right() + right > w + 0.5 {
         // no room for a single label
-        return sc;
+        return scene(run);
     }
     // (x, tier, point), counted from the last point so that it always has its label
     let shown: Vec<(f32, usize, usize)> = (0..texts.len()).rev().step_by(every).enumerate().map(|(k, i)| (f.px(i as f64), k % tiers, i)).collect();
@@ -327,23 +339,23 @@ pub fn trend_dated(w: f32, h: f32, font: f32, values: &[f64], oks: &[bool], time
             }
         }
         ticks.push_str(&line(&[(x, from), (x, top(tier) - 1.0)]));
-        for (k, text) in texts[i].iter().enumerate() {
-            sc.labels.push(Label { x, y: top(tier) + k as f32 * line_h, text: text.clone(), halign: 1, valign: 0, color: LABEL });
-        }
+        let [date, time] = &texts[i];
+        run.labels.push(Label::new(x, top(tier), date.clone(), 1, 0, LABEL));
+        run.labels.push(Label { strong: true, ..Label::new(x, top(tier) + line_h, time.clone(), 1, 0, INK) });
     }
-    sc.strokes.push(Stroke { path: ticks, color: GREY, width: 1.0 });
-    sc
+    run.strokes.push(Stroke { path: ticks, color: RULE, width: 1.0 });
+    scene(run)
 }
 
 /// Every single reading as a dot, cycle by cycle, with each cycle's average as a line.
 pub fn readings(w: f32, h: f32, cycles: &[(Vec<f64>, f64)], lim: Option<Limits>) -> Scene {
     if cycles.is_empty() {
-        return empty(w, h, "No cycles yet");
+        return empty("No cycles yet");
     }
     let all: Vec<f64> = cycles.iter().flat_map(|c| c.0.iter().copied()).collect();
     let n = cycles.len();
     let (y0, y1) = y_range(&all, lim);
-    let f = Frame::with_right(w, h, (-0.5, n as f64 - 0.5), (y0, y1), if lim.is_some() { 66.0 } else { 14.0 });
+    let f = Frame::new(w, h, (-0.5, n as f64 - 0.5), (y0, y1), if lim.is_some() { NAMES } else { 14.0 });
     let mut sc = Scene::default();
     grid_y(&mut sc, &f);
     limits(&mut sc, &f, lim, false);
@@ -354,24 +366,24 @@ pub fn readings(w: f32, h: f32, cycles: &[(Vec<f64>, f64)], lim: Option<Limits>)
         let x = f.px(i as f64);
         for v in vals {
             let ok = l.map(|l| crate::cycle::judge(*v, l.low, l.max)).unwrap_or(true);
-            sc.dots.push((x, f.py(*v), if n > 100 { 3.0 } else { 5.0 }, if ok { VIOLET } else { NG }));
+            sc.dots.push((x, f.py(*v), if n > 100 { 3.0 } else { 5.0 }, if ok { BLUE } else { NG }));
         }
         let y = f.py(*ave);
         aves.push(format!("M {:.1} {:.1} L {:.1} {:.1} ", x - half, y, x + half, y));
     }
-    sc.strokes.push(Stroke { path: aves.concat(), color: AVE, width: 2.2 });
+    sc.strokes.push(Stroke { path: aves.concat(), color: INK, width: 2.2 });
     let step = ((n as f64) / 6.0).ceil().max(1.0) as usize;
     for i in (0..n).step_by(step) {
-        sc.labels.push(Label { x: f.px(i as f64), y: f.bottom() + 4.0, text: (i + 1).to_string(), halign: 1, valign: 0, color: LABEL });
+        sc.labels.push(Label::new(f.px(i as f64), f.bottom() + 4.0, (i + 1).to_string(), 1, 0, LABEL));
     }
-    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0, f32::INFINITY);
+    spread_margin_labels(&mut sc, f.right() + GAP, 17.0, f32::INFINITY);
     sc
 }
 
 /// Histogram of values with the limit lines and a normal curve over it.
 pub fn histogram(w: f32, h: f32, values: &[f64], lim: Option<Limits>) -> Scene {
     if values.len() < 2 {
-        return empty(w, h, "Needs 2 or more readings");
+        return empty("Needs 2 or more readings");
     }
     let mut lo = values.iter().copied().fold(f64::INFINITY, f64::min);
     let mut hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -387,8 +399,13 @@ pub fn histogram(w: f32, h: f32, values: &[f64], lim: Option<Limits>) -> Scene {
         let k = (((v - a) / (b - a)) * bins as f64).floor() as isize;
         counts[k.clamp(0, bins as isize - 1) as usize] += 1;
     }
-    let top = *counts.iter().max().unwrap_or(&1) as f64;
-    let f = Frame::new(w, h, (a, b), (0.0, top * 1.15));
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let sd = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+    // the top of the normal curve, which may be above the highest bar
+    let peak = if sd > 0.0 { n * (b - a) / bins as f64 / (sd * (2.0 * std::f64::consts::PI).sqrt()) } else { 0.0 };
+    let top = (*counts.iter().max().unwrap_or(&1) as f64).max(peak);
+    let f = Frame::new(w, h, (a, b), (0.0, top * 1.15), 14.0);
     let mut sc = Scene::default();
     grid_y(&mut sc, &f);
     let bw = f.w / bins as f32;
@@ -399,34 +416,30 @@ pub fn histogram(w: f32, h: f32, values: &[f64], lim: Option<Limits>) -> Scene {
         let mid = a + (k as f64 + 0.5) / bins as f64 * (b - a);
         let ok = lim.map(|l| mid >= l.low && mid <= l.max).unwrap_or(true);
         let y = f.py(*c as f64);
-        sc.bars.push(([f.l + bw * k as f32 + 1.0, y, (bw - 2.0).max(1.0), f.bottom() - y], if ok { 0x38bdf8 } else { NG }));
+        sc.bars.push(([f.l + bw * k as f32 + 1.0, y, (bw - 2.0).max(1.0), f.bottom() - y], if ok { BLUE_SOFT } else { NG }));
     }
-    let n = values.len() as f64;
-    let mean = values.iter().sum::<f64>() / n;
-    let sd = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
     if sd > 0.0 {
-        let scale = n * (b - a) / bins as f64 / (sd * (2.0 * std::f64::consts::PI).sqrt());
         let pts: Vec<(f32, f32)> = (0..=80)
             .map(|i| {
                 let x = a + (b - a) * i as f64 / 80.0;
-                (f.px(x), f.py(scale * (-((x - mean).powi(2)) / (2.0 * sd * sd)).exp()))
+                (f.px(x), f.py(peak * (-((x - mean).powi(2)) / (2.0 * sd * sd)).exp()))
             })
             .collect();
-        sc.strokes.push(Stroke { path: line(&pts), color: AVE, width: 2.0 });
+        sc.strokes.push(Stroke { path: line(&pts), color: INK, width: 2.0 });
     }
     if let Some(l) = lim {
-        // LOW to the left of its line, HI to the right: never on top of each other
-        for (v, name, left) in [(l.low, "LOW", true), (l.max, "HI", false)] {
+        // Low to the left of its line, Hi to the right: never on top of each other
+        for (v, name, left) in [(l.low, "Low", true), (l.max, "Hi", false)] {
             let x = f.px(v);
             sc.strokes.push(Stroke { path: format!("M {:.1} {:.1} L {:.1} {:.1}", x, f.t, x, f.bottom()), color: NG, width: 1.4 });
-            sc.labels.push(Label { x: if left { x - 3.0 } else { x + 3.0 }, y: f.t, text: name.into(), halign: if left { 2 } else { 0 }, valign: 0, color: NG });
+            sc.labels.push(Label::new(if left { x - 3.0 } else { x + 3.0 }, f.t, name.into(), if left { 2 } else { 0 }, 0, NG_TEXT));
         }
     }
     let step = nice_step(b - a, 5.0);
     let d = decimals(step);
     let mut v = (a / step).ceil() * step;
     while v <= b {
-        sc.labels.push(Label { x: f.px(v), y: f.bottom() + 4.0, text: format!("{:.*}", d, v), halign: 1, valign: 0, color: LABEL });
+        sc.labels.push(Label::new(f.px(v), f.bottom() + 4.0, format!("{:.*}", d, v), 1, 0, LABEL));
         v += step;
     }
     sc
@@ -480,16 +493,12 @@ mod tests {
     fn scenes_do_not_panic() {
         let lim = Some(Limits { low: 7.0, max: 9.0, set: 8.0 });
         for (w, h) in [(0.0, 0.0), (5.0, 5.0), (600.0, 300.0)] {
-            cycle(w, h, &[], 5, lim, None);
-            cycle(w, h, &[8.0, 9.5], 5, lim, None);
-            cycle(w, h, &[8.0; 5], 5, lim, Some(8.0));
-            cycle(w, h, &[], 5, None, None);
             trend(w, h, &[8.0], &[true], lim, "x");
             trend(w, h, &[8.0, 8.0, 8.0], &[true, false, true], None, "x");
             for font in [0.0, 8.5, 13.0] {
-                trend_dated(w, h, font, &[], &[], &[], lim, "x");
-                trend_dated(w, h, font, &[8.0; 30], &[true; 30], &times(30), lim, "x");
-                trend_dated(w, h, font, &[8.0; 3], &[true], &times(1), None, "x");
+                live(w, h, font, &[], &[], &[], lim, "x");
+                live(w, h, font, &[8.0; 30], &[true; 30], &times(30), lim, "x");
+                live(w, h, font, &[8.0; 3], &[true], &times(1), None, "x");
             }
             readings(w, h, &[(vec![8.0, 8.1], 8.05)], lim);
             histogram(w, h, &[8.0, 8.0], lim);
@@ -498,6 +507,34 @@ mod tests {
         let s = stats(&[8.0, 8.2, 7.8], lim);
         assert!((s.mean - 8.0).abs() < 1e-9);
         assert!(s.cpk.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn the_curve_stays_between_its_points() {
+        let ys = [5.0, 1.0, 1.0, 9.0, 8.5, 2.0, 7.0, 30.0, 0.0, 0.1];
+        let p: Vec<(f32, f32)> = ys.iter().enumerate().map(|(i, y)| (i as f32 * 7.0, *y)).collect();
+        let nums: Vec<f32> = curve(&p).split_whitespace().filter(|t| *t != "C").map(|t| t.parse().unwrap()).collect();
+        assert_eq!(nums.len(), 6 * (p.len() - 1));
+        for (i, c) in nums.chunks(6).enumerate() {
+            let (a, b) = (p[i].1, p[i + 1].1);
+            assert!((c[4] - p[i + 1].0).abs() < 0.06 && (c[5] - b).abs() < 0.01, "ends in the next point");
+            for t in (0..=20).map(|t| t as f32 / 20.0) {
+                let u = 1.0 - t;
+                let y = u * u * u * a + 3.0 * u * u * t * c[1] + 3.0 * u * t * t * c[3] + t * t * t * c[5];
+                assert!(y >= a.min(b) - 0.02 && y <= a.max(b) + 0.02, "{} leaves {}..{} after point {}", y, a, b, i);
+            }
+        }
+        assert_eq!(curve(&p[..1]), "");
+    }
+
+    #[test]
+    fn the_histogram_holds_its_whole_curve() {
+        // evenly spread readings: the normal curve is higher than any bar
+        let values: Vec<f64> = (0..160).map(|i| 7.6 + (i % 4) as f64 * 0.8 / 3.0).collect();
+        let sc = histogram(400.0, 200.0, &values, Some(Limits { low: 7.0, max: 9.0, set: 8.0 }));
+        let ys: Vec<f32> = sc.strokes[0].path.split_whitespace().filter_map(|t| t.parse().ok()).skip(1).step_by(2).collect();
+        assert_eq!(ys.len(), 81);
+        assert!(ys.iter().all(|y| *y >= 12.0), "the top is cut: {:?}", ys.iter().cloned().fold(f32::MAX, f32::min));
     }
 
     /// `n` cycles 7 hours and 13 minutes apart, so the days change and have one or two digits.
@@ -526,8 +563,8 @@ mod tests {
         let lim = Some(Limits { low: 7.0, max: 9.0, set: 8.0 });
         let values: Vec<f64> = (0..n).map(|i| 7.2 + (i % 5) as f64 * 0.5).collect();
         let times = times(n);
-        let sc = trend_dated(w, h, font, &values, &vec![true; n], &times, lim, "x");
-        let boxes = label_boxes(&sc, font);
+        let sc = live(w, h, font, &values, &vec![true; n], &times, lim, "x");
+        let boxes: Vec<_> = label_boxes(&sc.base, font).into_iter().chain(label_boxes(&sc.run, font)).collect();
         for (i, (a, ta)) in boxes.iter().enumerate() {
             assert!(a[0] >= 0.0 && a[1] >= 0.0 && a[2] <= w && a[3] <= h, "{}: {:?} leaves the chart {:?}", at, ta, a);
             for (b, tb) in &boxes[i + 1..] {
@@ -538,7 +575,7 @@ mod tests {
         // each point's own date and time, centred under its dot
         (0..n)
             .filter(|&i| {
-                let has = |text: String| sc.labels.iter().any(|l| l.halign == 1 && (l.x - sc.dots[i].0).abs() < 0.1 && l.text == text);
+                let has = |text: String| sc.run.labels.iter().any(|l| l.halign == 1 && (l.x - sc.run.dots[i].0).abs() < 0.1 && l.text == text);
                 let (date, time) = (has(times[i].format("%-d %b").to_string()), has(times[i].format("%H:%M").to_string()));
                 assert_eq!(date, time, "{}: point {}", at, i);
                 date
