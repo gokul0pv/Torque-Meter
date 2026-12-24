@@ -35,9 +35,10 @@ Author: Gokul PV.
 - **Analyse** (engineer): every saved cycle of a program: Cp/Cpk, trend, every reading, histogram,
   table, CSV export.
 - **Settings** (engineer): data folder, XML folder, XML on/off and OK only, shift times or a shift and
-  date set by hand, password, animations on/off (off for a slow PC), and **Dummy XML**: type every
+  date set by hand, password, Animations on/off (off for a slow PC), and **Dummy XML**: type every
   value by hand, jig, SNs, time and date included, and save an XML where you choose. Average, status
-  and shift are worked out as you type and can be changed.
+  and shift are worked out as you type and can be changed. `Save settings` and `Undo changes` work
+  only when something changed.
 
 Shifts: A 07:01–15:00, B 15:01–23:00, C 23:01–07:00 (07:00 itself is still C); the shift date is the
 calendar date. Both go into the XML and the history.
@@ -61,7 +62,9 @@ The line carries no unit: set the meter's unit on the Torque Meter tab.
 
 - `smart_torque_meter.json` beside the exe (or `%LOCALAPPDATA%\SmartTorqueMeter`): settings.
 - Data folder: `programs.json`, `history/history_YYYY-MM.csv` (OK and NG cycles), `logs/raw_*.log`,
-  `XMLFiles_unsent/` (cycles whose XML folder was unreachable; sent first when it is back).
+  `XMLFiles_unsent/` (cycles whose XML folder was unreachable; sent first when it is back). A cycle that could not be added to its month's
+  history (file open elsewhere) is tried again; at closing it goes to `history_YYYY-MM_more.csv`,
+  which is read like the others.
 - XML folder: `<Station>.xml` (name as typed); a station whose file is still there gets one more
   `<LogEntry>`. CRLF, no declaration. Fields, in this order: BU, Model, Station, Jig_Name,
   No_of_Screwdriver, Screwdriver_SN, Screwdriver_SN_2, Screwdriver_SN_3, Torque_Unit, Set_Torque,
@@ -81,7 +84,7 @@ The line carries no unit: set the meter's unit on the Torque Meter tab.
 build.bat                 -> dist\SmartTorqueMeter.exe (Rust GNU toolchain + mingw-binutils)
 cargo test                -> parser (real captured bytes), cycle rules, shifts, exact XML bytes, files, XML re-send,
                              and the real window without a screen: SN interlock, stations, last 30 cycles, programs
-SmartTorqueMeter.exe --demo   demo meter, no hardware
+SmartTorqueMeter.exe --demo   demo meter, no hardware, for this launch only
 ```
 
 Pictures of every screen at three window sizes, for looking at a change of the design:

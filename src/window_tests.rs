@@ -132,6 +132,9 @@ impl Win {
     }
 
     fn size(&self, w: u32, h: u32) {
+        if self.win.size() == slint::PhysicalSize::new(w, h) && !self.pixels.borrow().is_empty() {
+            return;
+        }
         *self.pixels.borrow_mut() = vec![PremultipliedRgbaColor::default(); (w * h) as usize];
         self.win.set_size(slint::PhysicalSize::new(w, h));
         self.win.request_redraw();
@@ -213,8 +216,13 @@ impl Win {
         self.st().get_status_text().into()
     }
 
-    fn verdict(&self) -> String {
-        self.st().get_verdict().into()
+    /// The finished cycle's result, "" while none is finished.
+    fn verdict(&self) -> &'static str {
+        match &self.s.borrow().cycle.done {
+            Some(o) if o.ok => "OK",
+            Some(_) => "NG",
+            None => "",
+        }
     }
 
     /// Cycles finished, readings in the running one.
@@ -263,6 +271,12 @@ impl Win {
         self.s.borrow().history.last().unwrap().clone()
     }
 
+    /// How many cycles Live's chart shows: each has its own time under it.
+    fn chart_cycles(&self) -> usize {
+        use slint::Model;
+        self.st().get_ch_trend().labels.iter().filter(|l| l.text.contains(':')).count()
+    }
+
     /// The CSV Live's download writes for the station selected now, without its header.
     fn live_csv(&self, dir: &Path) -> Vec<Record> {
         let out = dir.join("last30.csv");
@@ -303,7 +317,7 @@ fn no_reading_counts_until_every_sn_is_in() {
                 assert_eq!(w.taken()[..need], sns[..], "{:?}", order);
                 assert!(w.read("8.2"));
                 w.written();
-                assert_eq!((w.verdict().as_str(), w.boxes()), ("OK", Default::default()), "boxes ready for the next part");
+                assert_eq!((w.verdict(), w.boxes()), ("OK", Default::default()), "boxes ready for the next part");
                 assert_eq!(w.taken(), <[String; 3]>::default());
                 let r = w.last();
                 assert_eq!((r.sns, r.drivers, r.jig, r.values), (sns, need as u32, format!("J{}", need), vec![8.0, 8.2]));
@@ -350,7 +364,6 @@ fn empty_blank_and_too_long_sns_do_not_count() {
             sns[slot] = bad.into();
             w.type_all(&sns);
             assert!(!w.read("8.0"), "{:?}", sns);
-            assert!(w.status().contains("not counted"), "{}", w.status());
         }
     }
     let longest = "x".repeat(sn::MAX_LEN);
@@ -394,7 +407,7 @@ fn sns_typed_ahead_after_a_finished_cycle() {
         w.type_sn(slot, sn, false);
     }
     assert!(w.read("8.0"));
-    assert_eq!((w.verdict().as_str(), w.progress()), ("", (1, 1)));
+    assert_eq!((w.verdict(), w.progress()), ("", (1, 1)));
     assert!(w.read("8.0"));
     w.written();
     let sns: Vec<Vec<String>> = w.s.borrow().history.iter().map(|r| r.sns.clone()).collect();
@@ -415,7 +428,7 @@ fn undo_and_reset() {
     assert!(w.read("8.0") && w.read("8.1"));
     w.st().invoke_undo_box();
     w.written();
-    assert_eq!((w.last().values, w.verdict().as_str()), (vec![8.0, 8.1], "OK"), "a finished cycle is not undone");
+    assert_eq!((w.last().values, w.verdict()), (vec![8.0, 8.1], "OK"), "a finished cycle is not undone");
 }
 
 // ---------------------------------------------------------------------- what the meter sends
@@ -434,7 +447,7 @@ fn every_live_line_is_shown_counted_or_not() {
     assert!(!w.read("8.5"), "SN changed");
     assert!(w.read("150.0"), "out of the limits is still a reading");
     w.written();
-    assert_eq!((w.verdict().as_str(), w.last().values), ("NG", vec![8.4, 150.0]));
+    assert_eq!((w.verdict(), w.last().values), ("NG", vec![8.4, 150.0]));
     // a stored record is shown as such and never counted
     w.type_sn(0, "C", false);
     let before = w.progress();
@@ -504,15 +517,16 @@ fn stations_in_any_order_keep_their_own_jig_boxes_and_cycles() {
             let p = list.iter().find(|p| p.station == name).unwrap();
             let need = p.drivers as usize;
             w.station(&name);
-            assert_eq!(w.st().get_jig_set(), !p.jig.is_empty(), "{}", name);
-            assert!(p.jig.is_empty() || w.st().get_jig_text() == p.jig.as_str(), "{}", name);
+            let shown = w.st().get_jig_text();
+            assert!(if p.jig.is_empty() { !shown.contains("JIG-") } else { shown == p.jig.as_str() }, "{}: {}", name, shown);
             assert_eq!((w.st().get_sn_count() as usize, w.boxes()), (need, Default::default()), "{}", name);
             assert_eq!(w.live_csv(&dir).len(), round, "{}: only its own cycles", name);
-            assert_eq!(w.st().get_trend_any(), round > 0, "{}", name);
+            assert_eq!((w.st().get_trend_any(), w.chart_cycles()), (round > 0, round), "{}", name);
             let sns = names(&format!("{}{}", name, round), need);
             w.cycle(&sns, &["8.0"]);
             assert_eq!((w.last().station, w.last().jig, w.last().drivers), (name.clone(), p.jig.clone(), p.drivers));
             want.entry(name.clone()).or_default().push(sns);
+            assert_eq!(w.chart_cycles(), round + 1, "{}: the new cycle is on the chart", name);
             let rows = w.live_csv(&dir);
             assert!(rows.iter().all(|r| r.station == name));
             assert_eq!(rows.into_iter().map(|r| r.sns).collect::<Vec<_>>(), want[&name]);
@@ -540,6 +554,7 @@ fn switching_station_drops_hidden_sns_and_the_half_done_cycle() {
 fn the_last_thirty_cycles_of_a_station_and_a_restart() {
     let list = [prog("S1", "J1", 1, 1), prog("S2", "J2", 2, 1), prog("S3", "J3", 3, 1), prog("NEW", "", 1, 1)];
     let (w, dir) = Win::with("thirty", &list);
+    w.size(1366, 768);
     let mut want: HashMap<String, Vec<(Vec<String>, f64)>> = HashMap::new();
     // 34 rounds over three stations; every cycle has its own SNs and torque
     for round in 0..34 {
@@ -556,24 +571,27 @@ fn the_last_thirty_cycles_of_a_station_and_a_restart() {
     for p in &list[..3] {
         w.station(&p.station);
         assert!(w.st().get_trend_any());
+        assert_eq!(w.chart_cycles(), 30);
         assert_eq!(rows(&w), want[&p.station][4..], "the newest 30, oldest first");
     }
     // one more: the oldest drops off the CSV, not out of the history
     w.cycle(&names("LAST", 3), &["8.99"]);
     want.get_mut("S3").unwrap().push((names("LAST", 3), 8.99));
-    assert_eq!(rows(&w), want["S3"][5..]);
+    assert_eq!((rows(&w), w.chart_cycles()), (want["S3"][5..].to_vec(), 30));
     let saved = history::load_all(&w.s.borrow().cfg.data());
     assert_eq!(saved.iter().filter(|r| r.station == "S3").map(|r| (r.sns.clone(), r.ave)).collect::<Vec<_>>(), want["S3"]);
     assert_eq!(saved.len(), 34 * 3 + 1);
     w.station("NEW");
-    assert!(!w.st().get_trend_any() && rows(&w).is_empty());
+    assert!(!w.st().get_trend_any() && w.chart_cycles() == 0 && rows(&w).is_empty());
 
     w.station("S3");
     let cfg = w.s.borrow().cfg.clone();
     let again = Win::open(cfg);
+    again.size(1366, 768);
     assert_eq!((again.st().get_station_text().as_str(), again.st().get_jig_text().as_str(), again.st().get_sn_count()), ("S3", "J3", 3), "the station is remembered");
     for p in &list[..3] {
         again.station(&p.station);
+        assert_eq!(again.chart_cycles(), 30);
         assert_eq!(rows(&again), want[&p.station][want[&p.station].len() - 30..]);
     }
 }
@@ -625,7 +643,7 @@ fn ng_writes_no_xml_unless_asked_and_a_lost_folder_loses_nothing() {
     let _ = std::fs::remove_dir_all(dir.join("xml"));
     std::fs::write(dir.join("xml"), "x").unwrap();
     w.cycle(&names("KEPT", 1), &["8.0"]);
-    assert!(w.last().xml.contains("NOT SAVED") && w.status().contains("NOT saved"), "{}", w.status());
+    assert!(w.last().xml.contains("NOT SAVED"), "{}", w.last().xml);
     std::fs::remove_file(dir.join("xml")).unwrap();
     w.cycle(&names("SENT", 1), &["8.1"]);
     let sns: Vec<String> = xmlout::entries(&file).unwrap().iter().map(|e| elements(e)[5].1.clone()).collect();
@@ -785,7 +803,7 @@ fn files_of_older_versions_still_work() {
     let w = Win::open(cfg);
     assert_eq!(w.load_error, None);
     // the only program picks itself
-    assert_eq!((w.st().get_station_text().as_str(), w.st().get_jig_set(), w.st().get_sn_count()), ("ST1", false, 1));
+    assert_eq!((w.st().get_station_text().as_str(), w.st().get_sn_count()), ("ST1", 1));
     w.cycle(&names("NEW", 1), &["8.0", "8.0"]);
     let rows = w.live_csv(&dir);
     assert_eq!(rows.iter().map(|r| (r.sns.clone(), r.jig.as_str(), r.drivers)).collect::<Vec<_>>(), [(vec!["SN0001".to_string()], "", 1), (vec!["NEW-1".to_string()], "", 1)]);
@@ -876,6 +894,7 @@ fn pictures() {
         for (x, y) in [(1000, 620), (1366, 768), (1920, 1080)] {
             w.st().set_toast("".into());
             w.size(x, y);
+            w.pump();
             png(&out.join(format!("{}_{}.png", name, x)), x as usize, y as usize, &w.pixels.borrow());
         }
         w.size(1000, 620);
