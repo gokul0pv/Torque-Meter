@@ -123,6 +123,8 @@ export global Store {
     in property <bool> engineer;
     in property <string> link-text: "Starting";
     in property <string> link-tone: "wait";
+    // the same for the header: "KTM-150 on COM5" when all is well
+    in property <string> link-short;
     in property <string> version;
 
     // ---- Live
@@ -248,6 +250,8 @@ export global Store {
     in-out property <string> s-pw2;
     in property <string> s-note;
     in property <string> s-note-tone;
+    // the "Animations" switch, saved with the other settings (Theme.animations is what is in use)
+    in-out property <bool> s-animations: true;
     callback s-browse-data();
     callback s-browse-xml();
     callback s-save();

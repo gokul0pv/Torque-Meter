@@ -278,6 +278,10 @@ impl State {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         st.set_link_text(ss(&self.link_text));
+        st.set_link_short(ss(match self.link_tone {
+            Tone::Ok => format!("KTM-150 on {}", self.link_port),
+            _ => self.link_text.clone(),
+        }));
         st.set_link_tone(ss(match self.link_tone {
             Tone::Ok => "ok",
             Tone::Wait => "wait",
@@ -2147,6 +2151,7 @@ impl State {
         st.set_s_shift_pick(shift::NAMES.iter().position(|n| *n == self.cfg.shift.manual_shift).unwrap_or(0) as i32);
         st.set_s_shift_date(ss(&self.cfg.shift.manual_date));
         st.set_s_shift_now(ss(self.cfg.shift.describe()));
+        st.set_s_animations(self.cfg.animations);
     }
 
     fn s_note(&self, text: &str, tone: &str) {
@@ -2200,6 +2205,8 @@ impl State {
         self.cfg.xml_dir = xml;
         self.cfg.xml_enabled = st.get_s_xml_on();
         self.cfg.xml_ok_only = st.get_s_xml_ok();
+        self.cfg.animations = st.get_s_animations();
+        ui.global::<Theme>().set_animations(self.cfg.animations);
         self.cfg.shift = shift::ShiftRule {
             starts,
             manual: st.get_s_shift_manual(),
@@ -2468,6 +2475,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     if force_demo {
         cfg.demo = true;
     }
+    ui.global::<Theme>().set_animations(cfg.animations);
     let data: PathBuf = cfg.data();
     let _ = std::fs::create_dir_all(&data);
     let (programs, load_error) = match programs::load(&data) {
