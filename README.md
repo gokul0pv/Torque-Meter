@@ -5,27 +5,39 @@ Author: Gokul PV.
 
 ## What it does
 
-- **Live** (open to everyone): type the **screwdriver SN** (Enter not needed), pick BU, Model and
-  Station (type-to-search). The program's fixed values show (torque unit, set, hi, low torque,
-  no. of count). Each live peak from the meter fills the next box (1st … 5th torque); no SN = the
-  reading is not counted. **OK only when every reading and the average are inside Low … Hi**; one
-  reading outside makes the cycle NG and the banner names it. OK writes the XML (NG too if Settings
-  says so). Charts: this
-  cycle, average of the last 30 cycles, spread.
+- **Live** (open to everyone): pick BU, Model and Station (type to search; the last station is
+  remembered). The station's **jig name** shows, and one **SN box for each screwdriver** it uses,
+  1 to 3. Type or scan the SNs in any order, Enter is not needed. **A reading only counts once
+  every box holds its own SN**: with one missing, or the same SN in two boxes, the reading is
+  shown but not counted, and the box that needs a scan is named. The SNs cannot change in the
+  middle of a cycle, and are asked for again for every cycle.
+  - *Live value*: the last value the meter sent, very large, with Low, Set and Hi on a bar under
+    it. Every live line shows here, also those that are not counted.
+  - *Cycle*: each counted reading fills the next cell (1 to 5, as the program says), then the
+    average. **OK only when every reading and the average are inside Low … Hi**; one reading
+    outside makes the cycle NG and the reason names it. Undo last and Reset cycle; today's OK and
+    NG and the shift.
+  - *Chart*: the average of the station's **last 30 cycles**, with the date and time under each
+    point. A 31st cycle pushes the oldest off the chart; nothing saved is deleted.
+    **Download CSV** saves the cycles on the chart.
+  - OK writes the XML (NG too if Settings says so).
 - **Program** (engineer password): BU › Model › Station tree with search and tick boxes (tick a parent
   for all its children): delete, copy to another BU/Model, export to a file, import from a file.
-- **Torque Meter** (engineer): the Kilews KTM-150 itself, drawn as it looks (live LCD, GOOD/NG
-  lamps). Click a key on it to see how that is set on the meter (the meter takes no commands; steps
-  from its manual). RS-232 link (USB/FTDI COM port, 19200 8N2, listen only: port, follow the COM
-  number, demo meter, connect/disconnect), Match the meter (unit, readings that count, PP mode seen,
-  auto clear, output speed, name in the XML) and every line the meter sent with what happened to it.
-  Changes apply at once.
-- **Analyse** (engineer): every saved cycle of a program — Cp/Cpk, trend, every reading, histogram,
+  A program holds the jig name, unit, set, hi and low torque, no. of count (1 to 5) and no. of
+  screwdriver (1 to 3). `Save and add another` and `Duplicate` keep the values for the next station;
+  BU and Model suggest names already in use; a station name that already has a jig elsewhere fills it in.
+- **Torque Meter** (engineer): the Kilews KTM-150 itself, drawn as it looks. Click a key on it to see
+  how that is set on the meter (the meter takes no commands; steps from its manual). RS-232 link
+  (USB/FTDI COM port, 19200 8N2, listen only: port, follow the COM number, demo meter,
+  connect/disconnect), Match the meter (unit, readings that count, PP mode seen, name in the XML) and
+  what the meter sent with what happened to it. The switch `Raw lines` shows every line, decoded and
+  as bytes. Changes apply at once.
+- **Analyse** (engineer): every saved cycle of a program: Cp/Cpk, trend, every reading, histogram,
   table, CSV export.
-- **Raw** (engineer): every line the meter sent, decoded and as bytes.
-- **Settings** (engineer): data folder, XML folder, port, meter unit, direction, shift times or a shift
-  and date set by hand, password, demo meter, and **Dummy XML** (type every value by hand, time and
-  date included, and save an XML where you choose).
+- **Settings** (engineer): data folder, XML folder, XML on/off and OK only, shift times or a shift and
+  date set by hand, password, animations on/off (off for a slow PC), and **Dummy XML**: type every
+  value by hand, jig, SNs, time and date included, and save an XML where you choose. Average, status
+  and shift are worked out as you type and can be changed.
 
 Shifts: A 07:01–15:00, B 15:01–23:00, C 23:01–07:00 (07:00 itself is still C); the shift date is the
 calendar date. Both go into the XML and the history.
@@ -43,7 +55,7 @@ was captured from the real meter on 2026-12-11:
 
 A blank record field is a live peak; digits (001…800) are stored records sent with MEM/OUTPUT
 (not counted). Lines a few ms apart are the C (stream) mode and are not counted either. `+` is CW.
-The line carries no unit: set the meter's unit in Settings.
+The line carries no unit: set the meter's unit on the Torque Meter tab.
 
 ## Files
 
@@ -51,22 +63,36 @@ The line carries no unit: set the meter's unit in Settings.
 - Data folder: `programs.json`, `history/history_YYYY-MM.csv` (OK and NG cycles), `logs/raw_*.log`,
   `XMLFiles_unsent/` (cycles whose XML folder was unreachable; sent first when it is back).
 - XML folder: `<Station>.xml` (name as typed); a station whose file is still there gets one more
-  `<LogEntry>`. CRLF, no declaration. Fields: BU, Model, Station, Screwdriver_SN, Torque_Unit,
-  Set_Torque, Hi_Torque, Low_Torque, No_of_Count, Torque_1st … Torque_5th, Average_Torque, Status,
-  Shift, Shift_Date, Date_Time, Device.
-  Settings: XML on/off, and OK only (off = NG cycles get an XML with Status NG).
+  `<LogEntry>`. CRLF, no declaration. Fields, in this order: BU, Model, Station, Jig_Name,
+  No_of_Screwdriver, Screwdriver_SN, Screwdriver_SN_2, Screwdriver_SN_3, Torque_Unit, Set_Torque,
+  Hi_Torque, Low_Torque, No_of_Count, Torque_1st … Torque_5th, Average_Torque, Status, Shift,
+  Shift_Date, Date_Time, Device. All are always there; an SN or a torque the station does not use is
+  empty. Settings: XML on/off, and OK only (off = NG cycles get an XML with Status NG).
+- CSV (history, Analyse and the last 30 cycles): one row for each cycle. Date_Time, BU, Model,
+  Station, Unit, Set, Hi, Low, Count, 1st_Torque … 5th_Torque, Average_Torque, Status, XML,
+  Screwdriver_SN, Shift, Shift_Date, then new in 1.2: Jig_Name, No_of_Screwdriver, Screwdriver_SN_2,
+  Screwdriver_SN_3.
+- Files of older versions load as they are: a program or cycle without a jig has an empty one, and
+  one without a number of screwdrivers uses 1.
 
 ## Build and test
 
 ```
 build.bat                 -> dist\SmartTorqueMeter.exe (Rust GNU toolchain + mingw-binutils)
-cargo test                -> parser (real captured bytes), cycle rules, shifts, exact XML bytes, files, XML re-send
+cargo test                -> parser (real captured bytes), cycle rules, shifts, exact XML bytes, files, XML re-send,
+                             and the real window without a screen: SN interlock, stations, last 30 cycles, programs
 SmartTorqueMeter.exe --demo   demo meter, no hardware
 ```
 
+Pictures of every screen at three window sizes, for looking at a change of the design:
+`STM_PICTURES=/some/folder cargo test pictures -- --ignored`
+
 `SMART_TORQUE_HOME` moves the settings file and default folders (tests, training PCs).
+
+Who commits and how: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
 Made with [Slint](https://slint.dev) (royalty-free desktop licence attribution). LCD digits:
 DSEG7 Classic by keshikan, SIL Open Font License 1.1 (`assets/DSEG-LICENSE.txt`).
+Text: Geist by Vercel, SIL Open Font License 1.1 (licence in `assets/`).
