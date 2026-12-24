@@ -3,53 +3,12 @@
 import { LineEdit, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
-export component Card inherits Rectangle {
-    in property <string> title;
-    in property <color> hue: Theme.accent;
-    background: Theme.surface;
-    border-radius: Theme.r-lg;
-    border-width: 1px;
-    border-color: Theme.line;
-    clip: true;
-    VerticalLayout {
-        padding: 0.8 * Theme.rem;
-        padding-top: 0.75 * Theme.rem;
-        spacing: 0.45 * Theme.rem;
-        if root.title != "": HorizontalLayout {
-            spacing: 0.5 * Theme.rem;
-            Rectangle {
-                width: 0.8 * Theme.rem;
-                height: 0.8 * Theme.rem;
-                y: (parent.height - self.height) / 2;
-                border-radius: 0.2 * Theme.rem;
-                background: root.hue;
-            }
-            Text {
-                text: root.title;
-                font-size: 0.78 * Theme.rem;
-                font-weight: 700;
-                color: Theme.faint;
-                letter-spacing: 0.05 * Theme.rem;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-        @children
-    }
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: 3px;
-        background: root.hue;
-    }
-}
-
 export component Btn inherits Rectangle {
     in property <string> text;
     // plain, primary, danger, dark
     in property <string> kind: "plain";
     in property <bool> enabled: true;
+    in property <length> text-size: 0.9 * Theme.rem;
     callback clicked;
     min-width: t.preferred-width + 1.8 * Theme.rem;
     height: 2.3 * Theme.rem;
@@ -68,7 +27,7 @@ export component Btn inherits Rectangle {
         text: root.text;
         color: kind == "plain" ? Theme.ink : #ffffff;
         font-weight: 600;
-        font-size: 0.9 * Theme.rem;
+        font-size: root.text-size;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -78,6 +37,65 @@ export component Btn inherits Rectangle {
         clicked => {
             root.clicked();
         }
+    }
+}
+
+export component Card inherits Rectangle {
+    in property <string> title;
+    in property <color> hue: Theme.accent;
+    // a button at the right end of the title row; a card beside one with a button sets `tall-head`
+    // so that both title rows are as high
+    in property <string> action;
+    in property <bool> action-enabled: true;
+    in property <bool> tall-head: root.action != "";
+    callback action-clicked;
+    background: Theme.surface;
+    border-radius: Theme.r-lg;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    VerticalLayout {
+        padding: 0.8 * Theme.rem;
+        padding-top: 0.75 * Theme.rem;
+        spacing: 0.45 * Theme.rem;
+        if root.title != "": HorizontalLayout {
+            spacing: 0.5 * Theme.rem;
+            min-height: root.tall-head ? 1.7 * Theme.rem : 0px;
+            Rectangle {
+                width: 0.8 * Theme.rem;
+                height: 0.8 * Theme.rem;
+                y: (parent.height - self.height) / 2;
+                border-radius: 0.2 * Theme.rem;
+                background: root.hue;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                font-size: 0.78 * Theme.rem;
+                font-weight: 700;
+                color: Theme.faint;
+                letter-spacing: 0.05 * Theme.rem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.action != "": Btn {
+                height: 1.7 * Theme.rem;
+                text-size: 0.8 * Theme.rem;
+                text: root.action;
+                enabled: root.action-enabled;
+                clicked => {
+                    root.action-clicked();
+                }
+            }
+        }
+        @children
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 3px;
+        background: root.hue;
     }
 }
 

@@ -169,7 +169,9 @@ export global Store {
 
     in property <ChartData> ch-cycle;
     in property <ChartData> ch-trend;
-    in property <ChartData> ch-hist;
+    // the station has cycles on the trend chart to download
+    in property <bool> trend-any;
+    callback export-last30();
     in property <ChartData> ch-a-trend;
     in property <ChartData> ch-a-read;
     in property <ChartData> ch-a-hist;

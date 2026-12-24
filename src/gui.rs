@@ -42,6 +42,8 @@ const HOLD: Duration = Duration::from_millis(300);
 const READS_KEEP: usize = 60;
 const STREAM_QUIET: Duration = Duration::from_millis(700);
 const RAW_KEEP: usize = 400;
+/// the newest cycles of the station on Live's chart and in its CSV
+const LIVE_CYCLES: usize = 30;
 
 fn ss(s: impl AsRef<str>) -> SharedString {
     SharedString::from(s.as_ref())
@@ -161,7 +163,8 @@ pub struct State {
     frames: u64,
     lcd: String,
     // screens
-    sizes: HashMap<String, (f32, f32)>,
+    /// width and height of each chart, and the rem they were told with
+    sizes: HashMap<String, (f32, f32, f32)>,
     raw: VecDeque<LineData>,
     raw_dirty: bool,
     raw_log: Option<(String, File)>,
@@ -709,6 +712,7 @@ impl State {
             let tone = tone.unwrap_or(if w.ok { "ok" } else { "ng" });
             self.set_status(format!("{} · SN {} · {}", text, w.sn, self.next_sn_text()), tone);
         }
+        self.show_charts_live();
         self.show_analyse();
     }
 
@@ -1229,7 +1233,7 @@ impl State {
     }
 
     fn size(&self, id: &str) -> (f32, f32) {
-        self.sizes.get(id).copied().unwrap_or((0.0, 0.0))
+        self.sizes.get(id).map(|s| (s.0, s.1)).unwrap_or((0.0, 0.0))
     }
 
     fn program_records(&self, key: &str) -> Vec<&Record> {
@@ -1247,20 +1251,16 @@ impl State {
         let (w, h) = self.size("cycle");
         let ave = self.cycle.done.as_ref().map(|o| o.ave);
         st.set_ch_cycle(to_chart(charts::cycle(w, h, &self.cycle.values, p.map(|p| p.count as usize).unwrap_or(5), lim, ave)));
-        let recs = p.map(|p| self.program_records(&p.title())).unwrap_or_default();
-        let last: Vec<&&Record> = recs.iter().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect();
+        let last = p.map(|p| history::last_of(&self.history, &p.title(), LIVE_CYCLES)).unwrap_or_default();
         let aves: Vec<f64> = last.iter().map(|r| r.ave).collect();
         let oks: Vec<bool> = last.iter().map(|r| r.ok).collect();
+        let times: Vec<DateTime<Local>> = last.iter().map(|r| r.time).collect();
         let (w, h) = self.size("trend");
+        // the size chart.slint draws the labels in
+        let font = 0.72 * ui.global::<Theme>().get_rem();
         let note = if p.is_some() { "No finished cycles yet" } else { "Select a program" };
-        st.set_ch_trend(to_chart(charts::trend(w, h, &aves, &oks, lim, note)));
-        let mut readings: Vec<f64> = recs.iter().flat_map(|r| r.values.iter().copied()).collect();
-        if self.cycle.done.is_none() {
-            readings.extend(self.cycle.values.iter().copied());
-        }
-        let start = readings.len().saturating_sub(100);
-        let (w, h) = self.size("hist");
-        st.set_ch_hist(to_chart(charts::histogram(w, h, &readings[start..], lim)));
+        st.set_ch_trend(to_chart(charts::trend_dated(w, h, font, &aves, &oks, &times, lim, note)));
+        st.set_trend_any(!last.is_empty());
     }
 
     // ------------------------------------------------------------------ Analyse
@@ -1355,16 +1355,33 @@ impl State {
         st.set_history(model(rows));
     }
 
+    /// Analyse: every cycle of the program shown.
     fn export_csv(&mut self) {
-        let recs: Vec<&Record> = self.program_records(&self.a_key);
-        if recs.is_empty() {
+        self.ask_csv(&self.a_key.clone(), usize::MAX, "");
+    }
+
+    /// Live: the cycles on the station's chart.
+    fn export_last30(&mut self) {
+        let Some(key) = self.program().map(|p| p.title()) else { return };
+        self.ask_csv(&key, LIVE_CYCLES, "_last30");
+    }
+
+    /// Asks where the CSV with the last `n` cycles of one program goes, then writes it.
+    fn ask_csv(&mut self, key: &str, n: usize, tag: &str) {
+        if history::last_of(&self.history, key, 1).is_empty() {
             self.toast("Nothing to export for this program", "wait");
             return;
         }
-        let name = format!("{}_{}.csv", xmlout::safe_name(&self.a_key.replace(" · ", "_")), Local::now().format("%Y%m%d_%H%M"));
+        let name = format!("{}{}_{}.csv", xmlout::safe_name(&key.replace(" · ", "_")), tag, Local::now().format("%Y%m%d_%H%M"));
         let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(&name).save_file() else { return };
-        match history::export(&path, &recs) {
-            Ok(()) => self.toast(format!("Exported {} cycles to {}", recs.len(), path.display()), "ok"),
+        self.save_csv(&path, key, n);
+    }
+
+    fn save_csv(&mut self, path: &Path, key: &str, n: usize) {
+        let recs = history::last_of(&self.history, key, n);
+        let n = recs.len();
+        match history::export(path, &recs) {
+            Ok(()) => self.toast(format!("Exported {} cycle{} to {}", n, if n == 1 { "" } else { "s" }, path.display()), "ok"),
             Err(e) => self.toast(format!("Export failed: {}", e), "ng"),
         }
     }
@@ -2307,8 +2324,9 @@ impl State {
     }
 
     fn chart_size(&mut self, id: &str, w: f32, h: f32) {
-        let old = self.sizes.insert(id.to_string(), (w, h));
-        if old == Some((w, h)) && w > 0.0 {
+        let rem = self.ui().map(|u| u.global::<Theme>().get_rem()).unwrap_or(0.0);
+        let old = self.sizes.insert(id.to_string(), (w, h, rem));
+        if old == Some((w, h, rem)) && w > 0.0 {
             return;
         }
         if id.starts_with("a-") {
@@ -2563,6 +2581,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         }
     });
     on!(on_export_csv, |s| s.export_csv());
+    on!(on_export_last30, |s| s.export_last30());
     on!(on_open_data, |s| open_folder(&s.cfg.data()));
     on!(on_open_xml, |s| open_folder(&s.cfg.xml()));
     on!(on_open_logs, |s| open_folder(&s.cfg.data().join("logs")));

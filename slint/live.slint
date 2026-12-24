@@ -1,4 +1,4 @@
-// Live: pick BU / Model / Station, type the screwdriver SNs, the meter twin, 1st..5th torque + average, verdict and three charts.
+// Live: pick BU / Model / Station, type the screwdriver SNs, the meter twin, 1st..5th torque + average, verdict and two charts.
 // Open to everyone (no password).
 
 import { Button, LineEdit, ListView } from "std-widgets.slint";
@@ -483,34 +483,30 @@ export component LivePage inherits Rectangle {
                     Card {
                         title: "THIS CYCLE";
                         hue: Theme.accent;
-                        horizontal-stretch: 1.15;
+                        tall-head: true;
+                        // the least widths keep the 1 : 2.8 of the stretch
+                        horizontal-stretch: 1;
                         preferred-width: 0px;
-                        min-width: 12 * Theme.rem;
+                        min-width: 10 * Theme.rem;
                         Chart {
                             chart-id: "cycle";
                             data: Store.ch-cycle;
                         }
                     }
                     Card {
-                        title: "AVERAGE · LAST 30 CYCLES";
+                        title: "AVERAGE TORQUE · LAST 30 CYCLES OF THIS STATION";
                         hue: Theme.orange;
-                        horizontal-stretch: 1.35;
+                        action: "Download CSV";
+                        action-enabled: Store.trend-any;
+                        action-clicked => {
+                            Store.export-last30();
+                        }
+                        horizontal-stretch: 2.8;
                         preferred-width: 0px;
-                        min-width: 12 * Theme.rem;
+                        min-width: 28 * Theme.rem;
                         Chart {
                             chart-id: "trend";
                             data: Store.ch-trend;
-                        }
-                    }
-                    Card {
-                        title: "SPREAD · LAST 100 READINGS";
-                        hue: Theme.violet;
-                        horizontal-stretch: 1;
-                        preferred-width: 0px;
-                        min-width: 12 * Theme.rem;
-                        Chart {
-                            chart-id: "hist";
-                            data: Store.ch-hist;
                         }
                     }
                 }

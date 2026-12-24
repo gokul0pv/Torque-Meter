@@ -1,5 +1,7 @@
 //! Chart geometry in the chart's own pixels. gui.rs turns a Scene into Slint ChartData.
 
+use chrono::{DateTime, Local};
+
 pub const OK: u32 = 0x16a34a;
 pub const NG: u32 = 0xdc2626;
 pub const BLUE: u32 = 0x0369a1;
@@ -62,7 +64,11 @@ impl Frame {
     }
     /// `r`: room on the right for the limit names
     fn with_right(w: f32, h: f32, x: (f64, f64), y: (f64, f64), r: f32) -> Frame {
-        let (l, t, b) = (44.0, 12.0, 22.0);
+        Frame::with_margins(w, h, x, y, r, 22.0)
+    }
+    /// `r` as above, `b`: room under the axis
+    fn with_margins(w: f32, h: f32, x: (f64, f64), y: (f64, f64), r: f32, b: f32) -> Frame {
+        let (l, t) = (44.0, 12.0);
         Frame { l, t, w: (w - l - r).max(10.0), h: (h - t - b).max(10.0), x0: x.0, x1: x.1, y0: y.0, y1: y.1 }
     }
     fn px(&self, x: f64) -> f32 {
@@ -165,8 +171,9 @@ fn limits(sc: &mut Scene, f: &Frame, lim: Option<Limits>, with_set: bool) {
     }
 }
 
-/// Labels in the right margin (limit names) pushed apart so close values never print on top of each other.
-fn spread_margin_labels(sc: &mut Scene, x: f32, gap: f32) {
+/// Labels in the right margin (limit names) pushed apart so close values never print on top of each other,
+/// and none lower than `floor`.
+fn spread_margin_labels(sc: &mut Scene, x: f32, gap: f32, floor: f32) {
     let mut idx: Vec<usize> = (0..sc.labels.len()).filter(|&i| (sc.labels[i].x - x).abs() < 0.5).collect();
     idx.sort_by(|a, b| sc.labels[*a].y.partial_cmp(&sc.labels[*b].y).unwrap_or(std::cmp::Ordering::Equal));
     for k in 1..idx.len() {
@@ -174,6 +181,11 @@ fn spread_margin_labels(sc: &mut Scene, x: f32, gap: f32) {
         if sc.labels[idx[k]].y - prev < gap {
             sc.labels[idx[k]].y = prev + gap;
         }
+    }
+    let mut limit = floor;
+    for &i in idx.iter().rev() {
+        sc.labels[i].y = sc.labels[i].y.min(limit);
+        limit = sc.labels[i].y - gap;
     }
 }
 
@@ -224,7 +236,23 @@ pub fn cycle(w: f32, h: f32, values: &[f64], count: usize, lim: Option<Limits>, 
         sc.strokes.push(Stroke { path: line(&[(f.l, y), (f.right(), y)]), color: AVE, width: 2.0 });
         sc.labels.push(Label { x: f.right() + 5.0, y, text: format!("AVE {:.2}", a), halign: 0, valign: 1, color: AVE });
     }
-    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0);
+    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0, f32::INFINITY);
+    sc
+}
+
+/// What every trend shows above its axis: the grid, the limits, the line and its OK/NG dots.
+fn trend_scene(f: &Frame, values: &[f64], oks: &[bool], lim: Option<Limits>) -> Scene {
+    let n = values.len();
+    let mut sc = Scene::default();
+    grid_y(&mut sc, f);
+    limits(&mut sc, f, lim, true);
+    let pts: Vec<(f32, f32)> = values.iter().enumerate().map(|(i, v)| (f.px(i as f64), f.py(*v))).collect();
+    sc.strokes.push(Stroke { path: line(&pts), color: BLUE, width: 1.6 });
+    let r = if n > 120 { 3.0 } else if n > 40 { 4.5 } else { 7.0 };
+    for (i, p) in pts.iter().enumerate() {
+        let ok = oks.get(i).copied().unwrap_or(true);
+        sc.dots.push((p.0, p.1, if ok { r } else { r + 3.0 }, if ok { BLUE } else { NG }));
+    }
     sc
 }
 
@@ -234,23 +262,76 @@ pub fn trend(w: f32, h: f32, values: &[f64], oks: &[bool], lim: Option<Limits>, 
         return empty(w, h, note);
     }
     let n = values.len();
-    let (y0, y1) = y_range(values, lim);
-    let f = Frame::with_right(w, h, (-0.5, n as f64 - 0.5), (y0, y1), if lim.is_some() { 66.0 } else { 14.0 });
-    let mut sc = Scene::default();
-    grid_y(&mut sc, &f);
-    limits(&mut sc, &f, lim, true);
-    let pts: Vec<(f32, f32)> = values.iter().enumerate().map(|(i, v)| (f.px(i as f64), f.py(*v))).collect();
-    sc.strokes.push(Stroke { path: line(&pts), color: BLUE, width: 1.6 });
-    let r = if n > 120 { 3.0 } else if n > 40 { 4.5 } else { 7.0 };
-    for (i, p) in pts.iter().enumerate() {
-        let ok = oks.get(i).copied().unwrap_or(true);
-        sc.dots.push((p.0, p.1, if ok { r } else { r + 3.0 }, if ok { BLUE } else { NG }));
-    }
+    let f = Frame::with_right(w, h, (-0.5, n as f64 - 0.5), y_range(values, lim), if lim.is_some() { 66.0 } else { 14.0 });
+    let mut sc = trend_scene(&f, values, oks, lim);
     let step = ((n as f64) / 6.0).ceil().max(1.0) as usize;
     for i in (0..n).step_by(step) {
         sc.labels.push(Label { x: f.px(i as f64), y: f.bottom() + 4.0, text: (i + 1).to_string(), halign: 1, valign: 0, color: LABEL });
     }
-    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0);
+    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0, f32::INFINITY);
+    sc
+}
+
+/// About how wide one character of a chart label is, and how high its line, in font sizes.
+const CHAR_W: f32 = 0.56;
+const LINE_H: f32 = 1.35;
+
+/// Like `trend`, with the date over the time under every point. Labels wider than the room of one
+/// point go in two or more tiers, each with a thin tick from the axis; when the tiers would take
+/// more than half the height only every k-th point has a label, always the last one.
+/// `font`: the size of the chart's labels in px.
+pub fn trend_dated(w: f32, h: f32, font: f32, values: &[f64], oks: &[bool], times: &[DateTime<Local>], lim: Option<Limits>, note: &str) -> Scene {
+    if values.is_empty() {
+        return empty(w, h, note);
+    }
+    let n = values.len();
+    let texts: Vec<[String; 2]> = times.iter().take(n).map(|t| [t.format("%-d %b").to_string(), t.format("%H:%M").to_string()]).collect();
+    let chars = texts.iter().flatten().map(|t| t.chars().count()).max().unwrap_or(0);
+    let (label_w, line_h) = (chars as f32 * CHAR_W * font, LINE_H * font);
+    // the limit names, in capitals, are a little wider
+    let right = match lim {
+        Some(l) => (7.0 + format!("LOW {:.2}", l.max).len() as f32 * 0.6 * font).max(66.0),
+        None => label_w.max(14.0),
+    };
+    // the first tier starts below the lower half of a value printed at the axis
+    let (gap, tier_h) = (line_h / 2.0 + 2.0, 2.0 * line_h + 4.0);
+    let slot = (w - 44.0 - right).max(10.0) / n as f32;
+    // labels side by side in one tier are at least this many points apart
+    let apart = ((label_w + 4.0) / slot).ceil().max(1.0) as usize;
+    let most = ((h / 2.0 - gap) / tier_h).floor().max(1.0) as usize;
+    let mut tiers = apart.min(n);
+    let mut every = 1;
+    if tiers > most {
+        tiers = most;
+        every = apart.div_ceil(most);
+    }
+    let under = gap + tiers as f32 * tier_h;
+    let f = Frame::with_margins(w, h, (-0.5, n as f64 - 0.5), y_range(values, lim), right, under);
+    let mut sc = trend_scene(&f, values, oks, lim);
+    spread_margin_labels(&mut sc, f.right() + 5.0, line_h.max(13.0), f.bottom());
+    if f.bottom() + under > h + 0.5 || f.right() + right > w + 0.5 {
+        // no room for a single label
+        return sc;
+    }
+    // (x, tier, point), counted from the last point so that it always has its label
+    let shown: Vec<(f32, usize, usize)> = (0..texts.len()).rev().step_by(every).enumerate().map(|(k, i)| (f.px(i as f64), k % tiers, i)).collect();
+    let top = |tier: usize| f.bottom() + gap + tier as f32 * tier_h;
+    let mut ticks = String::new();
+    for &(x, tier, i) in &shown {
+        // the tick goes behind the labels it meets on its way down, never through their text
+        let mut from = f.bottom();
+        for t in 0..tier {
+            if shown.iter().any(|s| s.1 == t && (s.0 - x).abs() < label_w / 2.0 + 1.0) {
+                ticks.push_str(&line(&[(x, from), (x, top(t) - 1.0)]));
+                from = top(t) + 2.0 * line_h;
+            }
+        }
+        ticks.push_str(&line(&[(x, from), (x, top(tier) - 1.0)]));
+        for (k, text) in texts[i].iter().enumerate() {
+            sc.labels.push(Label { x, y: top(tier) + k as f32 * line_h, text: text.clone(), halign: 1, valign: 0, color: LABEL });
+        }
+    }
+    sc.strokes.push(Stroke { path: ticks, color: GREY, width: 1.0 });
     sc
 }
 
@@ -283,7 +364,7 @@ pub fn readings(w: f32, h: f32, cycles: &[(Vec<f64>, f64)], lim: Option<Limits>)
     for i in (0..n).step_by(step) {
         sc.labels.push(Label { x: f.px(i as f64), y: f.bottom() + 4.0, text: (i + 1).to_string(), halign: 1, valign: 0, color: LABEL });
     }
-    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0);
+    spread_margin_labels(&mut sc, f.right() + 5.0, 13.0, f32::INFINITY);
     sc
 }
 
@@ -405,6 +486,11 @@ mod tests {
             cycle(w, h, &[], 5, None, None);
             trend(w, h, &[8.0], &[true], lim, "x");
             trend(w, h, &[8.0, 8.0, 8.0], &[true, false, true], None, "x");
+            for font in [0.0, 8.5, 13.0] {
+                trend_dated(w, h, font, &[], &[], &[], lim, "x");
+                trend_dated(w, h, font, &[8.0; 30], &[true; 30], &times(30), lim, "x");
+                trend_dated(w, h, font, &[8.0; 3], &[true], &times(1), None, "x");
+            }
             readings(w, h, &[(vec![8.0, 8.1], 8.05)], lim);
             histogram(w, h, &[8.0, 8.0], lim);
             histogram(w, h, &[8.0, 8.4, 7.9, 8.2], None);
@@ -412,5 +498,80 @@ mod tests {
         let s = stats(&[8.0, 8.2, 7.8], lim);
         assert!((s.mean - 8.0).abs() < 1e-9);
         assert!(s.cpk.unwrap() > 0.0);
+    }
+
+    /// `n` cycles 7 hours and 13 minutes apart, so the days change and have one or two digits.
+    fn times(n: usize) -> Vec<DateTime<Local>> {
+        use chrono::TimeZone;
+        let start = Local.with_ymd_and_hms(2026, 12, 6, 10, 42, 0).unwrap();
+        (0..n).map(|i| start + chrono::Duration::minutes(433 * i as i64)).collect()
+    }
+
+    /// The room each label takes: left, top, right, bottom.
+    fn label_boxes(sc: &Scene, font: f32) -> Vec<([f32; 4], &str)> {
+        let place = |at: f32, size: f32, align: i32| if align == 0 { at } else if align == 1 { at - size / 2.0 } else { at - size };
+        sc.labels
+            .iter()
+            .map(|l| {
+                let (w, h) = (l.text.chars().count() as f32 * CHAR_W * font, LINE_H * font);
+                let (x, y) = (place(l.x, w, l.halign), place(l.y, h, l.valign));
+                ([x, y, x + w, y + h], l.text.as_str())
+            })
+            .collect()
+    }
+
+    /// Checks the picture and gives the points that have a date and a time.
+    fn check_dated(w: f32, h: f32, font: f32, n: usize) -> Vec<usize> {
+        let at = format!("{} cycles, {} x {}, font {}", n, w, h, font);
+        let lim = Some(Limits { low: 7.0, max: 9.0, set: 8.0 });
+        let values: Vec<f64> = (0..n).map(|i| 7.2 + (i % 5) as f64 * 0.5).collect();
+        let times = times(n);
+        let sc = trend_dated(w, h, font, &values, &vec![true; n], &times, lim, "x");
+        let boxes = label_boxes(&sc, font);
+        for (i, (a, ta)) in boxes.iter().enumerate() {
+            assert!(a[0] >= 0.0 && a[1] >= 0.0 && a[2] <= w && a[3] <= h, "{}: {:?} leaves the chart {:?}", at, ta, a);
+            for (b, tb) in &boxes[i + 1..] {
+                let apart = a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] + 0.01 || b[3] <= a[1] + 0.01;
+                assert!(apart, "{}: {:?} is on {:?}", at, ta, tb);
+            }
+        }
+        // each point's own date and time, centred under its dot
+        (0..n)
+            .filter(|&i| {
+                let has = |text: String| sc.labels.iter().any(|l| l.halign == 1 && (l.x - sc.dots[i].0).abs() < 0.1 && l.text == text);
+                let (date, time) = (has(times[i].format("%-d %b").to_string()), has(times[i].format("%H:%M").to_string()));
+                assert_eq!(date, time, "{}: point {}", at, i);
+                date
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_cycle_has_its_date_and_time() {
+        // each width with the biggest font the window uses for a chart that wide: up to it no label is left out
+        for (w, usual) in [(400.0, 8.5), (520.0, 9.7), (750.0, 11.8), (1100.0, 13.0), (1500.0, 13.0)] {
+            for font in [8.0, 8.5, 9.7, 11.8, 13.0] {
+                for n in 1..=30 {
+                    let shown = check_dated(w, 240.0, font, n);
+                    assert_eq!(shown.last(), Some(&(n - 1)));
+                    if font <= usual {
+                        assert_eq!(shown.len(), n, "{} cycles, {} wide, font {}", n, w, font);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_low_chart_labels_every_kth_cycle_and_the_last() {
+        for h in [110.0, 130.0, 160.0] {
+            for n in 1..=30 {
+                let shown = check_dated(511.0, h, 8.5, n);
+                assert_eq!(shown.last(), Some(&(n - 1)));
+                let steps: Vec<usize> = shown.windows(2).map(|p| p[1] - p[0]).collect();
+                assert!(steps.windows(2).all(|p| p[0] == p[1]), "{} cycles, {} high: {:?}", n, h, shown);
+            }
+        }
+        assert!(check_dated(511.0, 110.0, 8.5, 30).len() < 30);
     }
 }

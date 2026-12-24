@@ -29,6 +29,11 @@ export component Chart inherits Rectangle {
     changed h => {
         Store.chart-size(root.chart-id, root.w, root.h);
     }
+    // the labels follow rem, which settles a moment after the window's size
+    property <length> rem: Theme.rem;
+    changed rem => {
+        Store.chart-size(root.chart-id, root.w, root.h);
+    }
     init => {
         Store.chart-size(root.chart-id, root.w, root.h);
     }

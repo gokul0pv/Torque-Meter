@@ -189,7 +189,6 @@ fn write_synced(path: &Path, body: &[u8]) -> std::io::Result<()> {
 }
 
 /// The last `n` records of one station (`key` as in `Record::key`), oldest first. `all` is oldest first.
-#[allow(dead_code)]
 pub fn last_of<'a>(all: &'a [Record], key: &str, n: usize) -> Vec<&'a Record> {
     let mut out: Vec<&Record> = all.iter().rev().filter(|r| r.key() == key).take(n).collect();
     out.reverse();
@@ -326,6 +325,14 @@ mod tests {
         assert_eq!(got, want);
         assert_eq!(last_of(&all, &key, 100).len(), 31);
         assert!(last_of(&all, "CISCO · M,1 · none", 30).is_empty());
+        // the CSV of Live's chart: the header and those 30, as Analyse writes them
+        let path = std::env::temp_dir().join(format!("ktm_last30_{}.csv", std::process::id()));
+        export(&path, &last_of(&all, &key, 30)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!((lines.len(), lines[0]), (31, format!("\u{feff}{}", HEADER).as_str()));
+        assert_eq!(lines[1..].iter().map(|l| parse_row(l).unwrap().xml).collect::<Vec<_>>(), want);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
