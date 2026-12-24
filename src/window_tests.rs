@@ -790,6 +790,282 @@ fn programs_keep_their_jig_and_screwdrivers() {
     assert_eq!(w.on_disk(), all[1..]);
 }
 
+/// The tree and the form of the Program page.
+impl Win {
+    fn row(&self, label: &str) -> i32 {
+        use slint::Model;
+        self.st().get_tree().iter().position(|r| r.label == label).unwrap_or_else(|| panic!("{} is not in the tree", label)) as i32
+    }
+
+    fn tick(&self, stations: &[&str]) {
+        for s in stations {
+            self.st().invoke_tree_check(self.row(s));
+        }
+        assert_eq!(self.ticked(), stations);
+    }
+
+    fn ticked(&self) -> Vec<String> {
+        let s = self.s.borrow();
+        s.ticked_list().iter().map(|&i| s.programs[i].station.clone()).collect()
+    }
+
+    fn stations(&self) -> Vec<String> {
+        self.on_disk().into_iter().map(|p| p.station).collect()
+    }
+
+    /// Save settings. All tests share one settings file, and another test may be writing it just now:
+    /// then it is not saved, and pressed again.
+    fn save_settings(&self) {
+        for _ in 0..200 {
+            self.st().invoke_s_save();
+            if !self.st().get_s_note().contains("cannot save settings") {
+                assert!(self.st().get_s_note().starts_with("Settings saved"), "{}", self.st().get_s_note());
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("{}", self.st().get_s_note());
+    }
+
+    /// Answers the open question.
+    fn answer(&self, yes: bool) {
+        assert!(self.st().get_confirm_open(), "it asks first");
+        if yes {
+            self.st().invoke_confirm_yes();
+        } else {
+            self.st().set_confirm_open(false);
+            self.st().invoke_confirm_no();
+        }
+        self.pump();
+        assert!(!self.st().get_confirm_open());
+    }
+}
+
+#[test]
+fn renaming_the_station_picked_on_live_keeps_the_pick() {
+    let (w, _dir) = Win::with("rename", &[prog("P1", "J1", 1, 1), prog("P2", "J2", 2, 1), prog("P3", "J3", 3, 1)]);
+    w.station("P2");
+    w.page("program");
+    w.st().invoke_tree_click(w.row("P2"));
+    w.fill_program(&Program { bu: "NEW BU".into(), model: "NEW MODEL".into(), ..prog("P2 NEW", "J2", 2, 1) });
+    w.st().invoke_prog_save();
+    w.page("live");
+    let picked = |w: &Win| [w.st().get_bu_text(), w.st().get_model_text(), w.st().get_station_text(), w.st().get_jig_text()].map(String::from);
+    assert_eq!(picked(&w), ["NEW BU", "NEW MODEL", "P2 NEW", "J2"]);
+    w.cycle(&names("A", 2), &["8.0"]);
+    assert_eq!(w.last().station, "P2 NEW");
+    let again = Win::open(w.s.borrow().cfg.clone());
+    assert_eq!(picked(&again), ["NEW BU", "NEW MODEL", "P2 NEW", "J2"], "after a restart");
+}
+
+#[test]
+fn deleting_programs_leaves_the_form_and_the_other_ticks() {
+    let list: Vec<Program> = (0..7).map(|i| prog(&format!("P{}", i), &format!("J{}", i), 1, 1)).collect();
+    let (w, _dir) = Win::with("deleting", &list);
+    w.page("program");
+    // the ticked ones go: the form stays on its program, and saves that one
+    w.st().invoke_tree_click(w.row("P3"));
+    w.tick(&["P0", "P1"]);
+    w.st().invoke_tree_delete();
+    w.answer(true);
+    assert_eq!((w.stations().join(" ").as_str(), w.st().get_f_station().as_str()), ("P2 P3 P4 P5 P6", "P3"));
+    w.st().set_f_jig("CHANGED".into());
+    w.st().invoke_prog_save();
+    let jigs: Vec<String> = w.on_disk().into_iter().map(|p| p.jig).collect();
+    assert_eq!(jigs, ["J2", "CHANGED", "J4", "J5", "J6"]);
+    // the one on the form goes: the other ticks stay on their programs, the form is empty
+    w.tick(&["P2", "P5"]);
+    w.st().invoke_prog_delete();
+    w.answer(true);
+    assert_eq!((w.stations().join(" "), w.ticked()), ("P2 P4 P5 P6".into(), vec!["P2".to_string(), "P5".into()]));
+    assert_eq!((w.st().get_prog_sel(), w.st().get_f_station().as_str()), (-1, ""));
+    // a new program half typed stays while others go
+    w.st().set_f_bu("CISCO".into());
+    w.st().set_f_station("TYPED".into());
+    w.st().invoke_tree_delete();
+    w.answer(true);
+    assert_eq!(w.stations(), ["P4", "P6"]);
+    assert_eq!((w.st().get_prog_sel(), w.st().get_f_bu().as_str(), w.st().get_f_station().as_str()), (-1, "CISCO", "TYPED"));
+    // the ticked program on the form is one of those that go
+    w.st().invoke_prog_new();
+    w.answer(true);
+    w.st().invoke_tree_click(w.row("P6"));
+    w.tick(&["P6"]);
+    w.st().invoke_tree_delete();
+    w.answer(true);
+    assert_eq!((w.stations(), w.st().get_prog_sel(), w.st().get_f_station().as_str()), (vec!["P4".to_string()], -1, ""));
+}
+
+#[test]
+fn unsaved_typing_is_not_thrown_away_unasked() {
+    let (w, _dir) = Win::with("discard", &[prog("P1", "J1", 1, 1), prog("P2", "J2", 2, 1)]);
+    w.page("program");
+    let form = || (w.st().get_prog_sel(), w.st().get_f_station().to_string(), w.st().get_f_jig().to_string());
+    // nothing typed: no question
+    for (label, at) in [("P1", 0), ("P2", 1)] {
+        w.st().invoke_tree_click(w.row(label));
+        assert_eq!((w.st().get_confirm_open(), form().0), (false, at));
+    }
+    w.st().invoke_prog_new();
+    assert_eq!((w.st().get_confirm_open(), form()), (false, (-1, String::new(), String::new())));
+    // a new program typed, then a change to a saved one; to another program and to an empty form
+    for start in [None, Some("P1")] {
+        for to_empty in [false, true] {
+            match start {
+                Some(p) => w.st().invoke_tree_click(w.row(p)),
+                None => w.st().invoke_prog_new(),
+            }
+            assert!(!w.st().get_confirm_open());
+            w.st().set_f_jig("TYPED".into());
+            let typed = form();
+            let leave = || if to_empty { w.st().invoke_prog_new() } else { w.st().invoke_tree_click(w.row("P2")) };
+            leave();
+            w.answer(false);
+            assert_eq!(form(), typed, "No keeps the text");
+            leave();
+            w.answer(true);
+            let want = if to_empty { (-1, String::new(), String::new()) } else { (1, "P2".to_string(), "J2".to_string()) };
+            assert_eq!(form(), want, "Yes goes on");
+        }
+    }
+    assert_eq!(w.on_disk(), [prog("P1", "J1", 1, 1), prog("P2", "J2", 2, 1)]);
+}
+
+#[test]
+fn the_dummy_form_is_filled_once_only() {
+    let (w, _dir) = Win::with("dummy_once", &[prog("S1", "J1", 1, 1)]);
+    w.page("dummy");
+    assert_eq!(w.st().get_x_station(), "S1", "filled from Live the first time");
+    assert_ne!(w.st().get_x_date(), "");
+    w.st().set_x_station("TYPED".into());
+    w.st().set_x_sn_1("SN-TYPED".into());
+    w.st().set_x_date("".into());
+    w.page("live");
+    w.page("dummy");
+    assert_eq!([w.st().get_x_station(), w.st().get_x_sn_1(), w.st().get_x_date()], ["TYPED", "SN-TYPED", ""]);
+}
+
+#[test]
+fn another_data_folder_brings_its_own_programs() {
+    let (w, dir) = Win::with("data_folder", &[prog("OLD1", "", 1, 1), prog("OLD2", "", 1, 1), prog("OLD3", "", 1, 1)]);
+    let other = dir.join("other");
+    let theirs = [prog("NEW1", "JN", 2, 1), prog("NEW2", "", 1, 1), prog("NEW3", "", 1, 1)];
+    programs::save(&other, &theirs).unwrap();
+    w.station("OLD2");
+    w.page("program");
+    w.st().invoke_tree_click(w.row("OLD3"));
+    w.tick(&["OLD1", "OLD2"]);
+    w.page("settings");
+    w.st().set_s_data(ss(other.display().to_string()));
+    w.save_settings();
+    assert_eq!(w.s.borrow().cfg.data(), other);
+    w.page("program");
+    assert_eq!((w.ticked(), w.st().get_tree_ticked()), (Vec::new(), 0));
+    assert_eq!((w.st().get_prog_sel(), w.st().get_f_station().as_str()), (-1, ""), "the form was on a program of the old folder");
+    w.row("NEW1");
+    w.st().invoke_tree_delete();
+    assert!(!w.st().get_confirm_open(), "nothing is ticked");
+    w.page("live");
+    w.station("NEW1");
+    w.cycle(&names("A", 2), &["8.0"]);
+    assert_eq!(history::load_all(&other).len(), 1);
+    assert_eq!(w.on_disk(), theirs);
+    assert_eq!(programs::load(&dir.join("data")).unwrap().len(), 3, "the old folder is left as it was");
+}
+
+// ---------------------------------------------------------------------- drop-downs
+
+impl Win {
+    /// Tab until the arrow key changes what `value` tells: the drop-down for it has the cursor, one
+    /// further than it was.
+    fn tab_to(&self, what: &str, value: impl Fn(&Win) -> i32) {
+        for _ in 0..80 {
+            self.keys("\t");
+            let before = value(self);
+            self.down();
+            if value(self) != before {
+                assert_eq!(value(self), before + 1, "{}: the drop-down stood on another entry than the setting", what);
+                return;
+            }
+        }
+        panic!("no drop-down changes {}", what);
+    }
+
+    fn down(&self) {
+        self.keys(&char::from(slint::platform::Key::DownArrow).to_string());
+    }
+}
+
+#[test]
+fn the_meters_drop_downs_follow_the_settings() {
+    let dir = folder("meter_drop_downs");
+    // the demo meter: a port picked here must not open a real one
+    let w = Win::open(Settings { demo: true, meter_unit: Unit::ALL[0], direction: Direction::ALL[0], ..settings(&dir) });
+    let unit = |w: &Win| w.s.borrow().cfg.meter_unit.index() as i32;
+    let dirs = |w: &Win| Direction::ALL.iter().position(|d| *d == w.s.borrow().cfg.direction).unwrap() as i32;
+    let set_unit: fn(&Win) = |w| w.st().invoke_m_set_unit(0);
+    let set_dir: fn(&Win) = |w| w.st().invoke_m_set_dir(0);
+    for (what, value, back) in [("the unit", &unit as &dyn Fn(&Win) -> i32, set_unit), ("the direction", &dirs, set_dir)] {
+        w.page("meter");
+        w.tab_to(what, value);
+        assert_eq!(value(&w), 1);
+        // changed from outside: the drop-down goes along
+        back(&w);
+        w.pump();
+        w.down();
+        assert_eq!(value(&w), 1, "{} after a change from outside", what);
+        w.page("live");
+        w.page("meter");
+        assert_eq!(value(&w), 1, "{} after coming back", what);
+        w.tab_to(what, value);
+        assert_eq!(value(&w), 2);
+        w.page("live");
+    }
+    // looking for one drop-down also steps those before it: the screen shows what is set, whatever that is
+    assert_eq!((w.st().get_m_unit(), w.st().get_m_dir()), (unit(&w), dirs(&w)));
+    // the port, when the list changes under it (Refresh)
+    let list = |names: &[&str]| {
+        w.s.borrow_mut().ports = names.iter().map(|n| PortInfo { name: n.to_string(), text: n.to_string(), serial: None }).collect();
+        w.st().set_ports(model(names.iter().map(ss).collect()));
+        w.s.borrow_mut().show_meter_page();
+        w.pump();
+    };
+    let port = |w: &Win| w.s.borrow().ports.iter().position(|p| p.name == w.s.borrow().cfg.port).unwrap() as i32;
+    w.page("meter");
+    w.s.borrow_mut().cfg.port = "A".into();
+    list(&["A", "B", "C", "D"]);
+    w.tab_to("the port", port);
+    assert_eq!(w.s.borrow().cfg.port, "B");
+    list(&["X", "Y", "A", "B", "C", "D"]);
+    w.down();
+    assert_eq!(w.s.borrow().cfg.port, "C", "the next one after B");
+}
+
+#[test]
+fn the_shift_drop_down_follows_undo_and_save() {
+    let (w, _dir) = Win::with("shift_drop_down", &[]);
+    let pick = |w: &Win| w.st().get_s_shift_pick();
+    w.page("settings");
+    w.st().set_s_shift_manual(true);
+    w.pump();
+    w.tab_to("the shift", pick);
+    assert!(pick(&w) == 1 && w.st().get_s_changed());
+    w.st().invoke_s_reload();
+    w.pump();
+    assert!(pick(&w) == 0 && !w.st().get_s_changed(), "undone");
+    w.st().set_s_shift_manual(true);
+    w.pump();
+    w.tab_to("the shift", pick);
+    assert_eq!(pick(&w), 1);
+    w.save_settings();
+    assert_eq!(w.s.borrow().cfg.shift.manual_shift, "B");
+    w.page("live");
+    w.page("settings");
+    assert!(pick(&w) == 1 && w.st().get_s_shift_manual() && !w.st().get_s_changed());
+    w.tab_to("the shift", pick);
+    assert_eq!(pick(&w), 2);
+}
+
 #[test]
 fn files_of_older_versions_still_work() {
     let dir = folder("old_files");
