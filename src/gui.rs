@@ -1634,13 +1634,18 @@ impl State {
     }
 
     fn tree_export(&mut self) {
+        self.tree_export_to(None);
+    }
+
+    /// `to`: the file, or None to ask for it.
+    fn tree_export_to(&mut self, to: Option<PathBuf>) {
         let ids = self.ticked_list();
         if ids.is_empty() {
             return;
         }
         let list: Vec<Program> = ids.iter().map(|&i| self.programs[i].clone()).collect();
         let name = format!("programs_{}.json", Local::now().format("%Y%m%d_%H%M"));
-        let Some(path) = rfd::FileDialog::new().add_filter("Programs", &["json"]).set_file_name(&name).save_file() else { return };
+        let Some(path) = to.or_else(|| rfd::FileDialog::new().add_filter("Programs", &["json"]).set_file_name(&name).save_file()) else { return };
         match programs::save_file(&path, &list) {
             Ok(()) => self.prog_note(&format!("Exported {} programs to {}", list.len(), path.display()), "ok"),
             Err(e) => self.prog_note(&format!("Export failed: {}", e), "ng"),
@@ -1648,7 +1653,12 @@ impl State {
     }
 
     fn tree_import(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Programs", &["json"]).pick_file() else { return };
+        self.tree_import_from(None);
+    }
+
+    /// `from`: the file, or None to ask for it.
+    fn tree_import_from(&mut self, from: Option<PathBuf>) {
+        let Some(path) = from.or_else(|| rfd::FileDialog::new().add_filter("Programs", &["json"]).pick_file()) else { return };
         let incoming = match programs::load_file(&path) {
             Ok(l) => l,
             Err(e) => {
@@ -2045,6 +2055,11 @@ impl State {
     }
 
     fn x_generate(&mut self) {
+        self.x_generate_to(None);
+    }
+
+    /// `to`: the file, or None to ask for it.
+    fn x_generate_to(&mut self, to: Option<PathBuf>) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         let num = |s: SharedString| s.trim().replace(',', ".").parse::<f64>().ok();
@@ -2108,7 +2123,7 @@ impl State {
         if self.cfg.xml().is_dir() {
             dlg = dlg.set_directory(self.cfg.xml());
         }
-        let Some(path) = dlg.save_file() else {
+        let Some(path) = to.or_else(|| dlg.save_file()) else {
             self.x_note("Not saved · no file chosen", "wait");
             return;
         };
@@ -2670,3 +2685,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     shared.borrow_mut().link = None;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod window_tests;
