@@ -16,7 +16,7 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, Vec
 
 use crate::charts::{self, Limits, Scene};
 use crate::config::{Direction, Settings};
-use crate::cycle::{judge, mean2, round2, Cycle, Outcome};
+use crate::cycle::{in_unit, judge, mean2, round2, Cycle, Outcome};
 use crate::frame;
 use crate::history::{self, Record};
 use crate::meter::{self, Event, Link, LinkConfig, PortInfo, Tone};
@@ -533,7 +533,7 @@ impl State {
         }
         self.lcd_note("");
         self.show_sns();
-        let v = round2(convert(v, self.cfg.meter_unit, p.unit));
+        let v = in_unit(v, self.cfg.meter_unit, p.unit);
         let was_done = self.cycle.done.is_some();
         let out = self.cycle.push(v, p.low, p.max);
         self.note_read(shown_unit, "Counted", "c");
@@ -582,12 +582,17 @@ impl State {
         }
         if self.ui().map(|u| u.global::<Store>().get_page() == "live").unwrap_or(false) {
             let mut want = want.chars();
-            let want: String = want.next().into_iter().flat_map(char::to_uppercase).chain(want).collect();
-            self.toast(format!("{} · this reading was not counted", want), "wait");
+            let mut want: String = want.next().into_iter().flat_map(char::to_uppercase).chain(want).collect();
             let cursor = self.ui().and_then(|u| usize::try_from(u.global::<Store>().get_sn_cursor()).ok());
-            if sn::may_jump(boxes, cursor, slot) {
+            if sn::may_jump(boxes, &self.sns, cursor, slot) {
                 self.focus_sn(slot);
+            } else if matches!(problem, Problem::Missing(_)) {
+                // the cursor stays with the SN typed but not taken yet
+                want = format!("Press Enter, then scan SN {}", slot + 1);
+            } else {
+                want.push_str(&format!(" · press Enter, then scan SN {} again", slot + 1));
             }
+            self.toast(format!("{} · this reading was not counted", want), "wait");
         }
         self.show_sns();
         self.show_twin_facts();
@@ -1256,7 +1261,8 @@ impl State {
         let ave = self.cycle.done.as_ref().map(|o| o.ave);
         st.set_ch_cycle(to_chart(charts::cycle(w, h, &self.cycle.values, p.map(|p| p.count as usize).unwrap_or(5), lim, ave)));
         let last = p.map(|p| history::last_of(&self.history, &p.title(), LIVE_CYCLES)).unwrap_or_default();
-        let aves: Vec<f64> = last.iter().map(|r| r.ave).collect();
+        // an older cycle may be in another unit than the program has now
+        let aves: Vec<f64> = last.iter().map(|r| p.map_or(r.ave, |p| in_unit(r.ave, r.unit, p.unit))).collect();
         let oks: Vec<bool> = last.iter().map(|r| r.ok).collect();
         let times: Vec<DateTime<Local>> = last.iter().map(|r| r.time).collect();
         let (w, h) = self.size("trend");
