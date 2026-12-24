@@ -126,17 +126,18 @@ export global Store {
     in property <string> version;
 
     // ---- Live
-    // the station's 1 to 3 screwdriver SN boxes: what each shows, whether that SN is taken, and
-    // which box gets the cursor (sn-focus counts up each time)
+    // the station's 1 to 3 screwdriver SN boxes: what each shows, the SN taken for it, which box
+    // gets the cursor (sn-focus counts up each time) and which one has it (-1: none)
     in property <int> sn-count: 1;
     in-out property <string> sn-text-1;
     in-out property <string> sn-text-2;
     in-out property <string> sn-text-3;
-    in property <bool> sn-taken-1;
-    in property <bool> sn-taken-2;
-    in property <bool> sn-taken-3;
+    in property <string> sn-taken-1;
+    in property <string> sn-taken-2;
+    in property <string> sn-taken-3;
     in property <int> sn-focus;
     in property <int> sn-focus-slot;
+    in-out property <int> sn-cursor: -1;
     callback sn-entered(int, string);
     // the station's jig (read only) and the three searchable pickers
     in property <string> jig-text;

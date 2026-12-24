@@ -49,6 +49,12 @@ pub fn next_empty(boxes: &[String], need: usize) -> Option<usize> {
     used(boxes, need).iter().position(|s| s.is_empty())
 }
 
+/// A refused reading may move the cursor to box `slot`, but not out of another box that holds
+/// something: the operator may be half way through typing there. `cursor` is the box it is in.
+pub fn may_jump(boxes: &[String], cursor: Option<usize>, slot: usize) -> bool {
+    cursor.is_none_or(|c| c == slot || boxes.get(c).is_none_or(|b| clean(b).is_empty()))
+}
+
 /// The first box that shows another SN than the running cycle's. An emptied box is no change:
 /// the cycle keeps the SN it started with.
 pub fn changed(boxes: &[String], taken: &[String]) -> Option<usize> {
@@ -200,6 +206,20 @@ mod tests {
         assert_eq!(changed(&b(&["A", "X", "Y"]), &taken), Some(1));
         // boxes the station does not use are never looked at
         assert_eq!(changed(&b(&["A", "X", "Y"]), &taken[..1]), None);
+    }
+
+    #[test]
+    fn a_half_typed_box_keeps_the_cursor() {
+        let boxes = b(&["A", "", "SN-0"]);
+        assert!(!may_jump(&boxes, Some(2), 1));
+        assert!(!may_jump(&boxes, Some(0), 1));
+        assert!(may_jump(&boxes, Some(1), 1));
+        assert!(may_jump(&boxes, None, 1));
+        // an empty box, or one with only spaces, loses nothing
+        assert!(may_jump(&b(&["", "", "A"]), Some(1), 0));
+        assert!(may_jump(&b(&["", " ", "A"]), Some(1), 0));
+        // the box that is told (too long, same SN) gets the cursor again, to be retyped
+        assert!(may_jump(&boxes, Some(2), 2));
     }
 
     #[test]

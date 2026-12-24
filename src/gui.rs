@@ -513,7 +513,7 @@ impl State {
         } else {
             match sn::check(&boxes, self.sn_need()) {
                 Ok(sns) => {
-                    self.sns = sns;
+                    self.take_sns(sns, &boxes);
                     if self.cycle.done.is_some() {
                         self.cycle.reset();
                     }
@@ -547,7 +547,7 @@ impl State {
     }
 
     /// A reading came while the SN boxes are not in order: it is not counted, and the box that
-    /// needs a scan is told and gets the cursor.
+    /// needs a scan is told and gets the cursor, unless an SN is being typed in another box.
     fn sn_missing(&mut self, problem: Problem, boxes: &[String], shown: &str, shown_unit: String) {
         let one = self.sn_need() == 1;
         let (slot, tag, lcd, want) = match problem {
@@ -577,7 +577,10 @@ impl State {
             let mut want = want.chars();
             let want: String = want.next().into_iter().flat_map(char::to_uppercase).chain(want).collect();
             self.toast(format!("{} · this reading was not counted", want), "wait");
-            self.focus_sn(slot);
+            let cursor = self.ui().and_then(|u| usize::try_from(u.global::<Store>().get_sn_cursor()).ok());
+            if sn::may_jump(boxes, cursor, slot) {
+                self.focus_sn(slot);
+            }
         }
         self.show_sns();
         self.show_twin_facts();
@@ -652,7 +655,7 @@ impl State {
             if self.xml_tx.send(xmlout::Msg::Write(job)).is_ok() {
                 // the history row waits for the XML outcome (its XML column says where it went)
                 self.xml_wait.push_back(XmlWait { id, rec, text: text.clone(), ok: o.ok, sn: done.clone() });
-                self.set_status(format!("{} · saving the XML… · SN {} · type the next screwdriver SN", text, done), tone);
+                self.set_status(format!("{} · saving the XML… · SN {} · {}", text, done, self.next_sn_text()), tone);
                 self.status_id = id;
                 return;
             }
@@ -664,7 +667,7 @@ impl State {
         } else {
             self.save_history(rec);
         }
-        self.set_status(format!("{} · SN {} · type the next screwdriver SN", text, done), tone);
+        self.set_status(format!("{} · SN {} · {}", text, done, self.next_sn_text()), tone);
         self.show_analyse();
     }
 
@@ -704,7 +707,7 @@ impl State {
         if self.status_id == id {
             let text = if tone.is_some() { format!("{}{}", if w.ok { "OK" } else { "NG" }, extra) } else { format!("{}{}", w.text, extra) };
             let tone = tone.unwrap_or(if w.ok { "ok" } else { "ng" });
-            self.set_status(format!("{} · SN {} · type the next screwdriver SN", text, w.sn), tone);
+            self.set_status(format!("{} · SN {} · {}", text, w.sn, self.next_sn_text()), tone);
         }
         self.show_analyse();
     }
@@ -750,15 +753,33 @@ impl State {
         }
     }
 
-    /// The number of boxes and which of them are taken.
+    /// The number of boxes and the SN taken for each ("": none); a box says TAKEN while it shows that SN.
     fn show_sns(&self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        let taken = |i: usize| self.sns.get(i).is_some_and(|s| !s.is_empty());
+        let taken = |i: usize| ss(self.sns.get(i).map(String::as_str).unwrap_or(""));
         st.set_sn_count(self.sns.len() as i32);
         st.set_sn_taken_1(taken(0));
         st.set_sn_taken_2(taken(1));
         st.set_sn_taken_3(taken(2));
+    }
+
+    /// All SNs are in: each box shows its SN as it is kept (typed without Enter it may have spaces).
+    fn take_sns(&mut self, sns: Vec<String>, boxes: &[String]) {
+        for (i, (sn, shows)) in sns.iter().zip(boxes).enumerate() {
+            if sn != shows {
+                self.set_sn_text(i, sn);
+            }
+        }
+        self.sns = sns;
+    }
+
+    /// The end of a finished cycle's status line.
+    fn next_sn_text(&self) -> String {
+        match self.sn_need() {
+            1 => "type the next screwdriver SN".into(),
+            n => format!("type the next {} screwdriver SNs", n),
+        }
     }
 
     /// Empties every box for the next part, cursor in the first.
@@ -843,7 +864,7 @@ impl State {
             match sn::check(&boxes, need) {
                 // the last one is in: those typed without Enter are taken with it
                 Ok(sns) => {
-                    self.sns = sns;
+                    self.take_sns(sns, &boxes);
                     (self.sn_ready_text(), "info", i)
                 }
                 Err(Problem::Missing(j)) => (format!("SN {} is in box {} · now type screwdriver SN {}", self.sns[i], i + 1, j + 1), "info", j),
@@ -1186,8 +1207,10 @@ impl State {
         let (sn_text, sn_tone) = match sns {
             Ok(sns) => (sn::join(&sns), "ok"),
             Err(Problem::Missing(_)) if boxes.len() == 1 => ("type it first".to_string(), "wait"),
-            Err(_) if boxes.len() == 1 => ("too long".to_string(), "wait"),
-            Err(_) => (format!("{} of {} typed", boxes.iter().filter(|b| !sn::clean(b).is_empty()).count(), boxes.len()), "wait"),
+            Err(Problem::TooLong(_)) if boxes.len() == 1 => ("too long".to_string(), "wait"),
+            Err(Problem::TooLong(i)) => (format!("SN {} too long", i + 1), "wait"),
+            Err(Problem::Duplicate(..)) => ("same SN twice".to_string(), "wait"),
+            Err(Problem::Missing(_)) => (format!("{} of {} typed", boxes.iter().filter(|b| !sn::clean(b).is_empty()).count(), boxes.len()), "wait"),
         };
         st.set_twin_facts(model(vec![
             fact("Screwdriver SN", sn_text, sn_tone),
@@ -1553,6 +1576,8 @@ impl State {
         let (mut added, mut skipped, mut bad) = (0, Vec::new(), None);
         for i in self.ticked_list() {
             let mut p = self.programs[i].clone();
+            // a programs.json edited by hand may hold another number than the screen shows
+            p.drivers = p.screwdrivers();
             if !bu.is_empty() { p.bu = bu.clone(); }
             if !md.is_empty() { p.model = md.clone(); }
             match programs::validate(&p, &list, None) {
