@@ -10,6 +10,7 @@
 mod charts;
 mod config;
 mod cycle;
+mod forms;
 mod frame;
 mod gui;
 mod history;

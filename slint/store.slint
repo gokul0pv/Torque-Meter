@@ -219,6 +219,17 @@ export global Store {
     callback prog-new();
     callback prog-save();
     callback prog-delete();
+    callback prog-save-another();
+    callback prog-duplicate();
+    // typed in 0 BU, 1 Model, 2 Station, 3 Jig name; the names in use under BU or Model (-1: closed)
+    callback prog-typed(int);
+    callback prog-hits(int);
+    in property <[string]> f-hits;
+    in property <int> f-hits-level: -1;
+    in-out property <int> f-hit: -1;
+    // counts up when the cursor goes to the box f-focus-slot
+    in property <int> f-focus;
+    in property <int> f-focus-slot;
 
     // ---- Analyse
     in property <[string]> a-filters;
@@ -328,6 +339,11 @@ export global Store {
     in-out property <string> x-device;
     in property <string> x-note;
     in property <string> x-note-tone;
+    // these are worked out until typed in by hand
+    in-out property <bool> x-hand-ave;
+    in-out property <bool> x-hand-status;
+    in-out property <bool> x-hand-shift;
+    in-out property <bool> x-hand-sdate;
     callback x-fill();
     callback x-calc();
     callback x-generate();

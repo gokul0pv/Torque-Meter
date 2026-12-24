@@ -58,7 +58,8 @@ impl Program {
             bu: s("bu"),
             model: s("model"),
             station: s("station"),
-            unit: Unit::from_key(&s("unit")).unwrap_or(Unit::LbfIn),
+            // no unit is an old file's lbf·in; a unit nobody knows must not become one
+            unit: if s("unit").is_empty() { Unit::LbfIn } else { Unit::from_key(&s("unit"))? },
             set: n("set")?,
             max: n("max")?,
             low: n("low")?,
@@ -107,8 +108,8 @@ pub fn validate(p: &Program, all: &[Program], editing: Option<usize>) -> Result<
     if p.drivers < 1 || p.drivers > MAX_DRIVERS {
         return Err(format!("No. of screwdriver must be 1 to {}", MAX_DRIVERS));
     }
-    if let Some(i) = all.iter().enumerate().position(|(i, o)| Some(i) != editing && o.same_key(p)) {
-        return Err(format!("{} already exists (row {})", p.title(), i + 1));
+    if all.iter().enumerate().any(|(i, o)| Some(i) != editing && o.same_key(p)) {
+        return Err(format!("{} already exists", p.title()));
     }
     Ok(())
 }
@@ -122,31 +123,54 @@ pub fn load(dir: &Path) -> Result<Vec<Program>, String> {
 }
 
 /// Programs from any programs file (an export from another station, or programs.json).
-pub fn load_file(path: &Path) -> Result<Vec<Program>, String> {
+fn load_file(path: &Path) -> Result<Vec<Program>, String> {
+    load_counted(path).map(|(list, _)| list)
+}
+
+/// The same, and how many entries were left out because a value is missing or cannot be read.
+pub fn load_counted(path: &Path) -> Result<(Vec<Program>, usize), String> {
     let path = path.to_path_buf();
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
         Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
     };
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("{} is damaged: {}", path.display(), e))?;
-    let list = v.get("programs").and_then(|p| p.as_array()).cloned().unwrap_or_default();
-    Ok(list.iter().filter_map(Program::from_json).collect())
+    let Some(all) = v.get("programs").and_then(|p| p.as_array()) else {
+        return Err(format!("{} is not a programs file", path.display()));
+    };
+    let list: Vec<Program> = all.iter().filter_map(Program::from_json).collect();
+    let left_out = all.len() - list.len();
+    Ok((list, left_out))
 }
 
-/// Written to a temporary file first and then renamed, so a crash never leaves half a file.
+/// Saves the programs. When the file there now could not be read whole, it is first kept beside it as
+/// programs.damaged-<time>.json: what the app could not show is never wiped by the next save.
 pub fn save(dir: &Path, all: &[Program]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {}", dir.display(), e))?;
-    save_file(&file(dir), all)
+    let path = file(dir);
+    match std::fs::read(&path) {
+        Ok(_) if !matches!(load_counted(&path), Ok((_, 0))) => {
+            let aside = path.with_extension(format!("damaged-{}.json", chrono::Local::now().format("%Y%m%d_%H%M%S")));
+            std::fs::copy(&path, &aside).map_err(|e| format!("cannot keep the old {}: {}", path.display(), e))?;
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+    }
+    save_file(&path, all)
 }
+
+/// Written to a temporary file first, put on the disk and then renamed, so neither a crash nor a
+/// power cut leaves half a file.
 
 pub fn save_file(path: &Path, all: &[Program]) -> Result<(), String> {
     let path = path.to_path_buf();
     let tmp = path.with_extension("json.tmp");
     let body = json!({ "programs": all.iter().map(|p| p.to_json()).collect::<Vec<_>>() });
     let text = serde_json::to_string_pretty(&body).unwrap_or_default();
-    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
+    crate::xmlout::write_synced(&tmp, text.as_bytes()).map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("cannot save {}: {}", path.display(), e))
 }
 
@@ -255,5 +279,56 @@ mod tests {
         assert_eq!(load(&dir).unwrap(), list);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(load(&dir).unwrap(), Vec::<Program>::new());
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ktm_{}_{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn aside(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().contains("damaged"))
+            .map(|p| std::fs::read_to_string(p).unwrap()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_whole_is_kept_when_saving() {
+        let dir = temp("aside");
+        // cut off: nothing loads, and the first program saved after that must not wipe it
+        for old in ["{ \"programs\": [ {\"bu\": \"CIS", "{\"other\": 1}"] {
+            for e in std::fs::read_dir(&dir).unwrap() { std::fs::remove_file(e.unwrap().path()).unwrap(); }
+            std::fs::write(file(&dir), old).unwrap();
+            assert!(load(&dir).is_err());
+            save(&dir, &[sample()]).unwrap();
+            assert_eq!(load(&dir).unwrap(), [sample()]);
+            assert_eq!(aside(&dir), [old]);
+            // a good file is not copied again and again
+            save(&dir, &[sample()]).unwrap();
+            assert_eq!(aside(&dir).len(), 1);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn programs_left_out_are_counted_and_kept() {
+        let dir = temp("partly");
+        let good = sample().to_json();
+        let mut no_set = good.clone();
+        no_set["set"] = json!("eight");
+        let mut unit = good.clone();
+        unit["unit"] = json!("furlong");
+        let text = json!({ "programs": [good, no_set, unit] }).to_string();
+        std::fs::write(file(&dir), &text).unwrap();
+        // an unknown unit is not quietly taken for lbf·in
+        assert_eq!(load_counted(&file(&dir)).unwrap(), (vec![sample()], 2));
+        save(&dir, &load(&dir).unwrap()).unwrap();
+        assert_eq!(aside(&dir), [text]);
+        assert_eq!(load_counted(&file(&dir)).unwrap().1, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

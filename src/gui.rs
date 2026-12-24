@@ -17,6 +17,7 @@ use slint::{Color, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, Vec
 use crate::charts::{self, Limits, Scene};
 use crate::config::{Direction, Settings};
 use crate::cycle::{judge, mean2, round2, Cycle, Outcome};
+use crate::forms::{self, ProgForm};
 use crate::frame;
 use crate::history::{self, Record};
 use crate::meter::{self, Event, Link, LinkConfig, PortInfo, Tone};
@@ -114,6 +115,8 @@ fn open_folder(p: &Path) {
 enum Confirm {
     DeleteProgram(usize),
     DeleteTicked,
+    /// something typed on the Program form would be lost: open this program (None: an empty form)
+    Discard(Option<usize>),
 }
 
 /// What one row of the Program tree stands for.
@@ -196,6 +199,8 @@ pub struct State {
     collapsed: HashSet<String>,
     tree_filter: String,
     tree_nodes: Vec<Node>,
+    /// what the Program and Dummy XML forms remember
+    forms: forms::Memo,
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -1525,8 +1530,11 @@ impl State {
     fn tree_click(&mut self, row: i32) {
         match self.tree_nodes.get(row.max(0) as usize).cloned() {
             Some(Node::Station(i)) => {
-                self.prog_select(i as i32);
-                self.show_programs();
+                let same = self.ui().is_some_and(|u| u.global::<Store>().get_prog_sel() == i as i32);
+                if !same && !self.prog_discard_ask(Some(i)) {
+                    self.prog_select(i as i32);
+                    self.show_programs();
+                }
             }
             Some(_) => self.tree_open(row),
             None => {}
@@ -1634,22 +1642,30 @@ impl State {
     }
 
     fn tree_export(&mut self) {
+        self.tree_export_to(None);
+    }
+
+    fn tree_export_to(&mut self, to: Option<PathBuf>) {
         let ids = self.ticked_list();
         if ids.is_empty() {
             return;
         }
         let list: Vec<Program> = ids.iter().map(|&i| self.programs[i].clone()).collect();
         let name = format!("programs_{}.json", Local::now().format("%Y%m%d_%H%M"));
-        let Some(path) = rfd::FileDialog::new().add_filter("Programs", &["json"]).set_file_name(&name).save_file() else { return };
+        let Some(path) = to.or_else(|| rfd::FileDialog::new().add_filter("Programs", &["json"]).set_file_name(&name).save_file()) else { return };
         match programs::save_file(&path, &list) {
-            Ok(()) => self.prog_note(&format!("Exported {} programs to {}", list.len(), path.display()), "ok"),
+            Ok(()) => self.prog_note(&format!("Exported {} program{} to {}", list.len(), if list.len() == 1 { "" } else { "s" }, path.display()), "ok"),
             Err(e) => self.prog_note(&format!("Export failed: {}", e), "ng"),
         }
     }
 
     fn tree_import(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Programs", &["json"]).pick_file() else { return };
-        let incoming = match programs::load_file(&path) {
+        self.tree_import_from(None);
+    }
+
+    fn tree_import_from(&mut self, from: Option<PathBuf>) {
+        let Some(path) = from.or_else(|| rfd::FileDialog::new().add_filter("Programs", &["json"]).pick_file()) else { return };
+        let (incoming, mut bad) = match programs::load_counted(&path) {
             Ok(l) => l,
             Err(e) => {
                 self.prog_note(&e, "ng");
@@ -1657,7 +1673,7 @@ impl State {
             }
         };
         let mut list = self.programs.clone();
-        let (mut added, mut skipped, mut bad) = (0, 0, 0);
+        let (mut added, mut skipped) = (0, 0);
         for p in incoming {
             match programs::validate(&p, &list, None) {
                 Ok(()) => {
@@ -1692,58 +1708,170 @@ impl State {
         }
     }
 
-    fn prog_select(&self, i: i32) {
-        let Some(ui) = self.ui() else { return };
+    /// The Program form as it is typed.
+    fn prog_form(&self) -> ProgForm {
+        let Some(ui) = self.ui() else { return ProgForm::default() };
         let st = ui.global::<Store>();
-        let Some(p) = self.programs.get(i.max(0) as usize).filter(|_| i >= 0) else { return };
-        st.set_prog_sel(i);
-        st.set_f_bu(ss(&p.bu));
-        st.set_f_model(ss(&p.model));
-        st.set_f_station(ss(&p.station));
-        st.set_f_unit(p.unit.index() as i32);
-        st.set_f_set(ss(fmt_plain(p.set)));
-        st.set_f_max(ss(fmt_plain(p.max)));
-        st.set_f_low(ss(fmt_plain(p.low)));
-        st.set_f_count(p.count as i32 - 1);
-        st.set_f_jig(ss(&p.jig));
-        st.set_f_drivers(p.screwdrivers() as i32 - 1);
-        self.prog_note("", "");
-    }
-
-    fn prog_new(&self) {
-        let Some(ui) = self.ui() else { return };
-        let st = ui.global::<Store>();
-        st.set_prog_sel(-1);
-        for f in [St::Bu, St::Model, St::Station, St::Set, St::Max, St::Low] {
-            f.set(&st, "");
+        ProgForm {
+            bu: st.get_f_bu().into(),
+            model: st.get_f_model().into(),
+            station: st.get_f_station().into(),
+            jig: st.get_f_jig().into(),
+            unit: st.get_f_unit(),
+            set: st.get_f_set().into(),
+            max: st.get_f_max().into(),
+            low: st.get_f_low().into(),
+            count: st.get_f_count(),
+            drivers: st.get_f_drivers(),
         }
-        st.set_f_unit(Unit::LbfIn.index() as i32);
-        st.set_f_count(4);
-        st.set_f_jig(ss(""));
-        st.set_f_drivers(0);
+    }
+
+    /// Fills the form with `f` for the program `sel` (None: a new one).
+    fn prog_fill(&mut self, sel: Option<usize>, f: &ProgForm) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        st.set_prog_sel(sel.map(|i| i as i32).unwrap_or(-1));
+        st.set_f_bu(ss(&f.bu));
+        st.set_f_model(ss(&f.model));
+        st.set_f_station(ss(&f.station));
+        st.set_f_jig(ss(&f.jig));
+        st.set_f_unit(f.unit);
+        st.set_f_set(ss(&f.set));
+        st.set_f_max(ss(&f.max));
+        st.set_f_low(ss(&f.low));
+        st.set_f_count(f.count);
+        st.set_f_drivers(f.drivers);
+        self.prog_hits(-1);
+        self.forms.filled(f);
         self.prog_note("", "");
     }
 
-    fn prog_save(&mut self) {
+    /// Puts the cursor in a box of the form: 0 BU, 2 Station.
+    fn prog_focus(&self, slot: i32) {
+        if let Some(ui) = self.ui() {
+            let st = ui.global::<Store>();
+            st.set_f_focus_slot(slot);
+            st.set_f_focus(st.get_f_focus() + 1);
+        }
+    }
+
+    /// Asks before something typed on the form is thrown away. True: the question is open.
+    fn prog_discard_ask(&mut self, to: Option<usize>) -> bool {
+        let Some(ui) = self.ui() else { return false };
+        if !self.forms.typed(&self.prog_form()) {
+            return false;
+        }
+        let st = ui.global::<Store>();
+        self.confirm = Some(Confirm::Discard(to));
+        st.set_confirm_title(ss("Discard what you typed?"));
+        st.set_confirm_text(ss(if st.get_prog_sel() >= 0 { "The changes to this program are not saved yet." } else { "The new program is not saved yet." }));
+        st.set_confirm_button(ss("Discard"));
+        st.set_confirm_open(true);
+        true
+    }
+
+    fn prog_select(&mut self, i: i32) {
+        let Some(p) = self.programs.get(i.max(0) as usize).filter(|_| i >= 0) else { return };
+        let f = ProgForm {
+            bu: p.bu.clone(),
+            model: p.model.clone(),
+            station: p.station.clone(),
+            jig: p.jig.clone(),
+            unit: p.unit.index() as i32,
+            set: fmt_plain(p.set),
+            max: fmt_plain(p.max),
+            low: fmt_plain(p.low),
+            count: p.count as i32 - 1,
+            drivers: p.screwdrivers() as i32 - 1,
+        };
+        self.prog_fill(Some(i as usize), &f);
+    }
+
+    fn prog_new(&mut self) {
+        self.prog_fill(None, &ProgForm { unit: Unit::LbfIn.index() as i32, count: 4, ..Default::default() });
+    }
+
+    /// The New button: an empty form with the cursor in BU.
+    fn prog_new_ask(&mut self) {
+        if !self.prog_discard_ask(None) {
+            self.prog_new();
+            self.show_programs();
+            self.prog_focus(0);
+        }
+    }
+
+    /// A new program from the form: everything stays but Station and Jig name, the cursor goes to Station.
+    fn prog_duplicate(&mut self) {
+        let f = self.prog_form().for_another();
+        self.prog_fill(None, &f);
+        self.show_programs();
+        self.prog_focus(2);
+        self.prog_note("New program with the same values · type its station", "info");
+    }
+
+    fn prog_save_another(&mut self) {
+        if let Some(title) = self.prog_save() {
+            self.prog_duplicate();
+            self.prog_note(&format!("Saved · {} · type the next station", title), "ok");
+        }
+    }
+
+    /// The names in use that fit BU (0) or Model (1), shown under the box; -1 closes the list.
+    fn prog_hits(&self, level: i32) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        let num = |s: SharedString| s.trim().replace(',', ".").parse::<f64>().unwrap_or(f64::NAN);
+        let hits = match level {
+            0 => forms::suggest_bu(&self.programs, &st.get_f_bu()),
+            1 => forms::suggest_model(&self.programs, &st.get_f_bu(), &st.get_f_model()),
+            _ => Vec::new(),
+        };
+        st.set_f_hit(-1);
+        st.set_f_hits_level(if hits.is_empty() { -1 } else { level });
+        st.set_f_hits(model(hits.iter().map(ss).collect()));
+    }
+
+    /// Something was typed in a box of the form: 0 BU, 1 Model, 2 Station, 3 Jig name.
+    fn prog_typed(&mut self, slot: i32) {
+        if slot < 2 {
+            self.prog_hits(slot);
+        }
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        if slot == 3 {
+            self.forms.jig_by_hand = true;
+        } else if st.get_prog_sel() < 0 {
+            if let Some((jig, from)) = self.forms.jig_for(&self.prog_form(), &self.programs) {
+                st.set_f_jig(ss(jig));
+                match from {
+                    Some(t) => self.prog_note(&format!("Jig name taken from {} · change it if this station has another", t), "info"),
+                    None => self.prog_note("", ""),
+                }
+            }
+        }
+    }
+
+    /// Saves the form; what was saved, or None with the reason in the note and the form untouched.
+    fn prog_save(&mut self) -> Option<String> {
+        let ui = self.ui()?;
+        let st = ui.global::<Store>();
+        let f = self.prog_form();
+        let num = |s: &str| forms::number(s).unwrap_or(f64::NAN);
         let p = Program {
-            bu: st.get_f_bu().trim().to_string(),
-            model: st.get_f_model().trim().to_string(),
-            station: st.get_f_station().trim().to_string(),
-            unit: Unit::from_index(st.get_f_unit()),
-            set: num(st.get_f_set()),
-            max: num(st.get_f_max()),
-            low: num(st.get_f_low()),
-            count: (st.get_f_count() + 1).max(0) as u32,
-            jig: st.get_f_jig().trim().to_string(),
-            drivers: (st.get_f_drivers() + 1).max(0) as u32,
+            bu: f.bu.trim().to_string(),
+            model: f.model.trim().to_string(),
+            station: f.station.trim().to_string(),
+            unit: Unit::from_index(f.unit),
+            set: num(&f.set),
+            max: num(&f.max),
+            low: num(&f.low),
+            count: (f.count + 1).max(0) as u32,
+            jig: f.jig.trim().to_string(),
+            drivers: (f.drivers + 1).max(0) as u32,
         };
         let editing = if st.get_prog_sel() >= 0 { Some(st.get_prog_sel() as usize) } else { None };
         if let Err(e) = programs::validate(&p, &self.programs, editing) {
             self.prog_note(&e, "ng");
-            return;
+            return None;
         }
         let mut list = self.programs.clone();
         let index = match editing {
@@ -1751,28 +1879,51 @@ impl State {
                 list[i] = p.clone();
                 i
             }
-            _ => {
+            // an edit never turns into a second program
+            Some(_) => {
+                self.prog_note("Not saved: this program is no longer in the list", "ng");
+                return None;
+            }
+            None => {
                 list.push(p.clone());
                 list.len() - 1
             }
         };
         if let Err(e) = programs::save(&self.cfg.data(), &list) {
             self.prog_note(&format!("Not saved: {}", e), "ng");
-            return;
+            return None;
         }
-        // keep the live pick on the edited program even if its names changed
+        // keep the live pick on the edited program even if its names changed, also after a restart
         let live_was = self.sel;
         self.programs = list;
-        if live_was == Some(index) {
+        if live_was == Some(index) && !(self.bu == p.bu && self.model == p.model && self.station == p.station) {
             self.bu = p.bu.clone();
             self.model = p.model.clone();
             self.station = p.station.clone();
+            self.cfg.last_bu = p.bu.clone();
+            self.cfg.last_model = p.model.clone();
+            self.cfg.last_station = p.station.clone();
+            let _ = self.cfg.save();
         }
+        self.prog_select(index as i32);
         self.show_programs();
-        st.set_prog_sel(index as i32);
         self.prog_note(&format!("Saved · {}", p.title()), "ok");
         self.resolve(false);
         self.show_analyse();
+        Some(p.title())
+    }
+
+    /// Programs were removed: the form stays on its program, and a new one being typed stays too. Only
+    /// the form of a removed program is emptied.
+    fn prog_after_delete(&mut self, gone: &[usize]) {
+        let Some(ui) = self.ui() else { return };
+        let st = ui.global::<Store>();
+        if let Ok(i) = usize::try_from(st.get_prog_sel()) {
+            match forms::index_after(i, gone) {
+                Some(n) => st.set_prog_sel(n as i32),
+                None => self.prog_new(),
+            }
+        }
     }
 
     fn prog_delete_ask(&mut self) {
@@ -1801,7 +1952,7 @@ impl State {
                 }
                 self.programs = list;
                 self.ticked.clear();
-                self.prog_new();
+                self.prog_after_delete(&ids);
                 self.prog_note(&format!("Deleted {} program{}", ids.len(), if ids.len() == 1 { "" } else { "s" }), "ok");
                 self.show_programs();
                 self.resolve(false);
@@ -1810,17 +1961,27 @@ impl State {
             Some(Confirm::DeleteProgram(i)) if i < self.programs.len() => {
                 let mut list = self.programs.clone();
                 let gone = list.remove(i);
-                self.ticked.clear();
                 if let Err(e) = programs::save(&self.cfg.data(), &list) {
                     self.prog_note(&format!("Not deleted: {}", e), "ng");
                     return;
                 }
                 self.programs = list;
+                self.ticked = self.ticked.iter().filter_map(|t| forms::index_after(*t, &[i])).collect();
+                self.prog_after_delete(&[i]);
                 self.show_programs();
-                self.prog_new();
                 self.prog_note(&format!("Deleted · {}", gone.title()), "ok");
                 self.resolve(false);
                 self.show_analyse();
+            }
+            Some(Confirm::Discard(to)) => {
+                match to {
+                    Some(i) => self.prog_select(i as i32),
+                    None => {
+                        self.prog_new();
+                        self.prog_focus(0);
+                    }
+                }
+                self.show_programs();
             }
             _ => {}
         }
@@ -2009,45 +2170,43 @@ impl State {
         st.set_x_date(ss(now.format("%Y-%m-%d").to_string()));
         st.set_x_time(ss(now.format("%H:%M:%S").to_string()));
         st.set_x_device(ss(&self.cfg.device));
+        for hand in [Store::set_x_hand_ave, Store::set_x_hand_status, Store::set_x_hand_shift, Store::set_x_hand_sdate] {
+            hand(&st, false);
+        }
+        self.forms.dummy_filled = true;
         self.x_calc();
         self.x_note("Filled from Live · change any value, then Generate XML", "info");
     }
 
-    /// Average and status from the typed readings, shift from the typed date and time.
+    /// Average, status, shift and shift date from what is typed; those edited by hand stay.
     fn x_calc(&mut self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        let num = |s: SharedString| s.trim().replace(',', ".").parse::<f64>().ok();
         let count = (st.get_x_count() + 1).clamp(1, 5) as usize;
-        let typed = [st.get_x_v1(), st.get_x_v2(), st.get_x_v3(), st.get_x_v4(), st.get_x_v5()];
-        let values: Vec<f64> = typed.iter().take(count).filter_map(|v| num(v.clone())).collect();
-        let (lo, hi) = (num(st.get_x_low()), num(st.get_x_hi()));
-        if values.len() == count {
-            let ave = mean2(&values);
-            st.set_x_ave(ss(xmlout::num(ave)));
-            if let (Some(lo), Some(hi)) = (lo, hi) {
-                let ok = judge(ave, lo, hi) && values.iter().all(|v| judge(*v, lo, hi));
-                st.set_x_status(ss(if ok { "OK" } else { "NG" }));
-            }
-        }
-        let when = parse_when(&st.get_x_date(), &st.get_x_time());
-        if let Some(t) = when {
-            let rule = shift::ShiftRule { manual: false, ..self.cfg.shift.clone() };
-            let (a, b) = rule.at(t);
-            st.set_x_shift(ss(a));
-            st.set_x_sdate(ss(b));
-        }
-        if values.len() != count {
-            self.x_note(&format!("Type {} reading{} to work out the average", count, if count == 1 { "" } else { "s" }), "wait");
-        } else {
-            self.x_note("Average, status and shift worked out · you can still change them", "info");
-        }
+        let values = [st.get_x_v1(), st.get_x_v2(), st.get_x_v3(), st.get_x_v4(), st.get_x_v5()].map(String::from);
+        let ave = st.get_x_ave();
+        let out = forms::dummy(&forms::DummyIn {
+            values: &values[..count],
+            low: &st.get_x_low(),
+            hi: &st.get_x_hi(),
+            ave_by_hand: st.get_x_hand_ave().then_some(ave.as_str()),
+            when: parse_when(&st.get_x_date(), &st.get_x_time()),
+            rule: &self.cfg.shift,
+        });
+        if !st.get_x_hand_ave() { st.set_x_ave(ss(out.ave)); }
+        if !st.get_x_hand_status() { st.set_x_status(ss(out.status)); }
+        if !st.get_x_hand_shift() { st.set_x_shift(ss(out.shift)); }
+        if !st.get_x_hand_sdate() { st.set_x_sdate(ss(out.shift_date)); }
     }
 
     fn x_generate(&mut self) {
+        self.x_generate_to(None);
+    }
+
+    fn x_generate_to(&mut self, to: Option<PathBuf>) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
-        let num = |s: SharedString| s.trim().replace(',', ".").parse::<f64>().ok();
+        let num = |s: SharedString| forms::number(&s);
         let station = st.get_x_station().trim().to_string();
         if station.is_empty() {
             self.x_note("Type a station: it is also the file name", "ng");
@@ -2108,14 +2267,18 @@ impl State {
         if self.cfg.xml().is_dir() {
             dlg = dlg.set_directory(self.cfg.xml());
         }
-        let Some(path) = dlg.save_file() else {
+        let Some(path) = to.or_else(|| dlg.save_file()) else {
             self.x_note("Not saved · no file chosen", "wait");
             return;
         };
         // a dummy never replaces a real station file that still holds results (in the XML folder,
         // or kept on this PC for it): those results would be lost before the pick-up
         if let Some(n) = xmlout::real_results(&path, &[self.cfg.xml(), self.cfg.data().join("XMLFiles_unsent")]) {
-            let msg = format!("Not saved · {} is a real station file with {} result(s) not picked up yet · choose another name or folder", path.display(), n);
+            let msg = if n == 0 {
+                format!("Not saved · {} cannot be read now, it may hold real results · choose another name or folder", path.display())
+            } else {
+                format!("Not saved · {} is a real station file with {} result(s) not picked up yet · choose another name or folder", path.display(), n)
+            };
             self.x_note(&msg, "ng");
             self.toast(msg, "ng");
             return;
@@ -2314,8 +2477,7 @@ impl State {
             }
             "program" => self.show_programs(),
             "dummy" => {
-                let empty = self.ui().map(|u| u.global::<Store>().get_x_date().is_empty()).unwrap_or(false);
-                if empty {
+                if !self.forms.dummy_filled {
                     self.x_fill();
                 }
             }
@@ -2333,30 +2495,6 @@ impl State {
             self.show_analyse();
         } else {
             self.show_charts_live();
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum St {
-    Bu,
-    Model,
-    Station,
-    Set,
-    Max,
-    Low,
-}
-
-impl St {
-    fn set(self, st: &Store, v: &str) {
-        let v = ss(v);
-        match self {
-            St::Bu => st.set_f_bu(v),
-            St::Model => st.set_f_model(v),
-            St::Station => st.set_f_station(v),
-            St::Set => st.set_f_set(v),
-            St::Max => st.set_f_max(v),
-            St::Low => st.set_f_low(v),
         }
     }
 }
@@ -2530,6 +2668,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         collapsed: HashSet::new(),
         tree_filter: String::new(),
         tree_nodes: Vec::new(),
+        forms: forms::Memo::default(),
     };
     let shared: Shared = Rc::new(RefCell::new(state));
     shared.borrow().xml_retry();
@@ -2570,8 +2709,12 @@ pub fn run(force_demo: bool) -> Result<(), String> {
     on!(on_undo_box, |s| s.undo_box());
     on!(on_chart_size, |s, id, w, h| s.chart_size(id.as_str(), w, h));
     on!(on_prog_select, |s, i| s.prog_select(i));
-    on!(on_prog_new, |s| s.prog_new());
+    on!(on_prog_new, |s| s.prog_new_ask());
     on!(on_prog_save, |s| s.prog_save());
+    on!(on_prog_save_another, |s| s.prog_save_another());
+    on!(on_prog_duplicate, |s| s.prog_duplicate());
+    on!(on_prog_typed, |s, slot| s.prog_typed(slot));
+    on!(on_prog_hits, |s, level| s.prog_hits(level));
     on!(on_prog_delete, |s| s.prog_delete_ask());
     on!(on_confirm_yes, |s| s.confirm_yes());
     on!(on_a_filter_changed, |s, i| {
@@ -2650,6 +2793,8 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         s.page_opened();
         if let Some(e) = load_error {
             s.toast(format!("Programs not loaded: {}", e), "ng");
+        } else if let Ok((_, n @ 1..)) = programs::load_counted(&programs::file(&s.cfg.data())) {
+            s.toast(format!("{} saved program{} could not be read and {} not shown", n, if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" }), "ng");
         }
     }
     ui.run().map_err(|e| e.to_string())?;

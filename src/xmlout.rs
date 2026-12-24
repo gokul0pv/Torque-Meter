@@ -10,6 +10,8 @@ use crate::cycle::Outcome;
 use crate::programs::Program;
 
 pub fn esc(v: &str) -> String {
+    // XML 1.0 has no way to write these: one of them makes the whole file unreadable
+    let v: String = v.chars().filter(|c| !matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')).collect();
     v.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -66,6 +68,15 @@ pub fn document(fields: &[(String, String)]) -> String {
     format!("<LogEntries>\r\n{}\r\n</LogEntries>", entry(fields))
 }
 
+/// Writes a file and waits until it is on the disk: renamed over the old one right after, a power cut
+/// would otherwise leave an empty file.
+pub fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
 /// Writes a one-entry file at `path` (Dummy XML), replacing what is there; .tmp then rename.
 pub fn save_document(path: &Path, fields: &[(String, String)]) -> std::io::Result<PathBuf> {
     let path = if path.extension().is_none() { path.with_extension("xml") } else { path.to_path_buf() };
@@ -73,7 +84,7 @@ pub fn save_document(path: &Path, fields: &[(String, String)]) -> std::io::Resul
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("xml.tmp");
-    let written = std::fs::write(&tmp, document(fields).as_bytes()).and_then(|_| std::fs::rename(&tmp, &path));
+    let written = write_synced(&tmp, document(fields).as_bytes()).and_then(|_| std::fs::rename(&tmp, &path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -81,7 +92,8 @@ pub fn save_document(path: &Path, fields: &[(String, String)]) -> std::io::Resul
 }
 
 /// How many results the existing file at `path` holds when it sits in one of `real_dirs` (the XML
-/// folder, the unsent folder); None when replacing it loses nothing real.
+/// folder, the unsent folder); None when replacing it loses nothing real. Some(0): it cannot be read
+/// now (locked, share gone), so nobody knows.
 pub fn real_results(path: &Path, real_dirs: &[PathBuf]) -> Option<usize> {
     let path = if path.extension().is_none() { path.with_extension("xml") } else { path.to_path_buf() };
     let parent = path.parent()?;
@@ -92,8 +104,11 @@ pub fn real_results(path: &Path, real_dirs: &[PathBuf]) -> Option<usize> {
     if !real_dirs.iter().any(same) {
         return None;
     }
-    let n = entries(&path).ok()?.len();
-    (n > 0).then_some(n)
+    match entries(&path) {
+        Ok(all) if all.is_empty() => None,
+        Ok(all) => Some(all.len()),
+        Err(_) => Some(0),
+    }
 }
 
 /// The station's file name: `<Station>.xml`, the name as typed. Only what Windows forbids in a file
@@ -115,15 +130,15 @@ pub fn station_file(p: &Program) -> String {
 }
 
 /// Adds one entry to `dir/name`, creating the file when it is not there. A file that does not end
-/// with </LogEntries> is never overwritten: it is renamed to .damaged-<time> and a new file started.
+/// with </LogEntries>, or is not UTF-8, is never overwritten: it is renamed to .damaged-<time> and a new file started.
 pub fn append(dir: &Path, name: &str, fields: &[(String, String)]) -> std::io::Result<PathBuf> {
     append_entries(dir, name, &[entry(fields)])
 }
 
 /// Every <LogEntry>…</LogEntry> in a station file, oldest first (none when there is no file).
 pub fn entries(path: &Path) -> std::io::Result<Vec<String>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
+    let text = match std::fs::read(path) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
@@ -144,9 +159,10 @@ pub fn append_entries(dir: &Path, name: &str, items: &[String]) -> std::io::Resu
     let path = dir.join(name);
     let joined = items.join("\r\n");
     let fresh = || format!("<LogEntries>\r\n{}\r\n</LogEntries>", joined);
-    let body = match std::fs::read_to_string(&path) {
+    let body = match std::fs::read(&path) {
         Ok(old) => {
-            let t = old.trim_end();
+            // a file in another encoding counts as damaged: "" matches nothing below
+            let t = std::str::from_utf8(&old).unwrap_or("").trim_end();
             match t.strip_suffix("</LogEntries>") {
                 Some(head) if t.trim_start().trim_start_matches('\u{feff}').starts_with("<LogEntries>") => {
                     let mut head = head.to_string();
@@ -166,7 +182,10 @@ pub fn append_entries(dir: &Path, name: &str, items: &[String]) -> std::io::Resu
         Err(e) => return Err(e),
     };
     let tmp = path.with_extension("xml.tmp");
-    std::fs::write(&tmp, body.as_bytes())?;
+    if let Err(e) = write_synced(&tmp, body.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     let mut last = None;
     for _ in 0..10 {
         match std::fs::rename(&tmp, &path) {
@@ -402,5 +421,39 @@ mod tests {
         assert_eq!(esc("A&B<1>"), "A&amp;B&lt;1&gt;");
         assert_eq!(safe_name(" a/b "), "a-b");
         assert_eq!(safe_name(""), "NA");
+    }
+
+    #[test]
+    fn a_file_in_another_encoding_does_not_stop_the_station() {
+        let dir = std::env::temp_dir().join(format!("ktm_ansi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // saved by an editor as ANSI: \xb7 alone is not UTF-8
+        let old: &[u8] = b"<LogEntries>\r\n<LogEntry>\r\n<U>lbf\xb7in</U>\r\n</LogEntry>\r\n</LogEntries>";
+        std::fs::write(dir.join("ST.xml"), old).unwrap();
+        // a dummy does not replace it
+        assert_eq!(real_results(&dir.join("ST.xml"), &[dir.clone()]), Some(1));
+        let f = vec![("A".to_string(), "1".to_string())];
+        append(&dir, "ST.xml", &f).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("ST.xml")).unwrap(), document(&f));
+        let kept = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().contains("damaged")).unwrap();
+        assert_eq!(std::fs::read(kept).unwrap(), old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_real_file_that_cannot_be_read_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("ktm_unread_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // a folder of that name: reading it fails as a locked file does
+        std::fs::create_dir_all(dir.join("ST.xml")).unwrap();
+        assert_eq!(real_results(&dir.join("ST.xml"), &[dir.clone()]), Some(0));
+        assert_eq!(real_results(&dir.join("NEW.xml"), &[dir.clone()]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn characters_xml_forbids_are_left_out() {
+        assert_eq!(esc("A\u{1}B\u{0}\u{1f}C\tD\u{fffe}"), "ABC\tD");
     }
 }
