@@ -754,7 +754,7 @@ impl State {
 
     /// Do results wait on this PC for the XML folder?
     fn check_unsent(&mut self) {
-        let waiting = std::fs::read_dir(self.cfg.data().join("XMLFiles_unsent")).is_ok_and(|mut d| d.next().is_some());
+        let waiting = xmlout::any_waiting(&self.cfg.data().join("XMLFiles_unsent"));
         self.xml_trouble = if waiting { "XML waits on this PC".into() } else { String::new() };
     }
 
@@ -1012,8 +1012,14 @@ impl State {
             self.cycle_prog = new.clone();
             self.cycle = Cycle::new(new.as_ref().map(|p| p.count as usize).unwrap_or(1));
             self.lamp.clear();
-            // it may name a box that is gone
-            self.lcd_note("");
+            // a reading still held back was made for the station before this one
+            if let Some(held) = self.pending.take() {
+                self.note_read(format!("{:.*} {}", held.decimals as usize, held.value, self.cfg.meter_unit.label()), "Station changed", "x");
+                self.lcd_note("Not counted · the station changed");
+            } else {
+                // it may name a box that is gone
+                self.lcd_note("");
+            }
             if had {
                 self.toast("Program changed · the unfinished cycle was cleared", "wait");
             }
@@ -2233,7 +2239,11 @@ impl State {
             st.set_x_low(ss(xmlout::num(p.low)));
             st.set_x_count(p.count as i32 - 1);
         }
-        let last = self.history.last().cloned();
+        // another station's cycle never fills this one's form
+        let last = match self.program() {
+            Some(p) => history::last_of(&self.history, &p.title(), 1).first().map(|r| (*r).clone()),
+            None => self.history.last().cloned(),
+        };
         // the jig and the number of screwdrivers of the Live program, else of the last saved cycle
         let (jig, drivers) = match (self.program(), &last) {
             (Some(p), _) => (p.jig.clone(), p.screwdrivers()),
@@ -2242,7 +2252,7 @@ impl State {
         };
         st.set_x_jig(ss(jig));
         st.set_x_drivers(drivers as i32 - 1);
-        // the SNs of the cycle that runs, else those in the boxes, else of the last saved cycle
+        // the SNs of the cycle that runs, else those in the boxes, else of the station's last saved cycle
         let mut sns: Vec<String> = if self.cycle.running() { self.sns.clone() } else { self.sn_boxes().iter().map(|b| sn::clean(b)).collect() };
         if sns.iter().all(|s| s.is_empty()) {
             sns = last.as_ref().map(|r| r.sns.clone()).unwrap_or_default();
@@ -2251,7 +2261,7 @@ impl State {
         st.set_x_sn_1(sn(0));
         st.set_x_sn_2(sn(1));
         st.set_x_sn_3(sn(2));
-        // the readings of the cycle on screen, else of the last saved cycle
+        // the readings of the cycle on screen, else of the station's last saved cycle
         let values: Vec<f64> = match &self.cycle.done {
             Some(o) => o.values.clone(),
             None if !self.cycle.values.is_empty() => self.cycle.values.clone(),

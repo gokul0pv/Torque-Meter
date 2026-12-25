@@ -709,6 +709,62 @@ fn the_dummy_xml_holds_what_was_typed() {
     assert_eq!(w.progress(), (1, 0));
 }
 
+#[test]
+fn the_dummy_form_never_mixes_two_stations() {
+    let (w, _dir) = Win::with("dummy_mix", &[prog("A", "J-A", 1, 1), prog("B", "J-B", 1, 1), prog("C", "J-C", 2, 1)]);
+    let filled = |station: &str| {
+        w.page("live");
+        w.station(station);
+        w.page("dummy");
+        w.st().invoke_x_fill();
+        let st = w.st();
+        [st.get_x_station(), st.get_x_jig(), st.get_x_sn_1(), st.get_x_v1(), st.get_x_status()].map(String::from)
+    };
+    w.station("A");
+    w.cycle(&names("DRIVER-A", 1), &["8.10"]);
+    w.station("B");
+    w.cycle(&names("DRIVER-B", 1), &["8.20"]);
+    assert_eq!(filled("A"), ["A", "J-A", "DRIVER-A-1", "8.10", "OK"]);
+    assert_eq!(filled("C"), ["C", "J-C", "", "", ""], "no cycle of this station yet");
+    assert_eq!(filled("B"), ["B", "J-B", "DRIVER-B-1", "8.20", "OK"]);
+}
+
+#[test]
+fn a_reading_on_hold_does_not_count_for_the_next_station() {
+    let (w, _dir) = Win::with("hold_switch", &[prog("A", "J-A", 1, 2), prog("B", "J-B", 1, 2)]);
+    w.station("A");
+    w.type_all(&names("SN", 1));
+    w.line("", "8.10", Instant::now());
+    w.s.borrow_mut().tick();
+    assert!(w.s.borrow().pending.is_some(), "still held back");
+    w.station("B");
+    if let Some(p) = w.s.borrow_mut().pending.as_mut() {
+        p.at -= Duration::from_secs(1);
+    }
+    w.s.borrow_mut().tick();
+    assert_eq!(w.progress(), (0, 0));
+    assert_eq!(w.st().get_lcd_note(), "Not counted · the station changed");
+    assert!(w.read("8.20"), "the next one counts for B");
+}
+
+#[test]
+fn only_kept_results_wait_for_the_xml_folder() {
+    let (w, dir) = Win::with("unsent_note", &[prog("A", "J-A", 1, 1)]);
+    let unsent = w.s.borrow().cfg.data().join("XMLFiles_unsent");
+    std::fs::create_dir_all(&unsent).unwrap();
+    let note = || {
+        w.page("live");
+        w.st().get_xml_note().to_string()
+    };
+    std::fs::write(unsent.join("Thumbs.db"), "x").unwrap();
+    std::fs::write(unsent.join("SENT.xml"), "").unwrap();
+    assert_eq!(note(), "");
+    std::fs::write(dir.join("xml"), "no folder").unwrap();
+    w.station("A");
+    w.cycle(&names("SN", 1), &["8.0"]);
+    assert_eq!(note(), "XML waits on this PC");
+}
+
 // ---------------------------------------------------------------------- programs
 
 impl Win {

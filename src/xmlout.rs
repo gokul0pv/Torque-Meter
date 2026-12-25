@@ -247,6 +247,16 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     n(a) == n(b)
 }
 
+/// Is a station file with something in it waiting in `unsent`? Other files there are none of ours, and
+/// an empty one was sent already but could not be removed.
+pub fn any_waiting(unsent: &Path) -> bool {
+    std::fs::read_dir(unsent).is_ok_and(|list| {
+        list.flatten().any(|e| {
+            e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".xml") && e.metadata().map_or(true, |m| m.len() > 0)
+        })
+    })
+}
+
 /// Every station file waiting in `unsent`, offered to `dir`. (sent, still waiting)
 pub fn retry_all(dir: &Path, unsent: &Path) -> (usize, usize) {
     let (mut sent, mut waiting) = (0, 0);
