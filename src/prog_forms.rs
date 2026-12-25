@@ -22,9 +22,8 @@ pub struct ProgForm {
     pub station: String,
     pub jig: String,
     pub unit: i32,
-    pub set: String,
-    pub max: String,
-    pub low: String,
+    /// Set, Hi and Low of each screwdriver the form shows
+    pub torques: Vec<[String; 3]>,
     pub count: i32,
     pub drivers: i32,
 }
@@ -131,23 +130,30 @@ pub fn number(s: &str) -> Option<f64> {
     s.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// One screwdriver's boxes on Dummy XML.
+pub struct DummyRow {
+    /// the readings in use only
+    pub values: Vec<String>,
+    pub low: String,
+    pub hi: String,
+    /// the average typed by hand, if it was
+    pub ave_by_hand: Option<String>,
+}
+
 /// The Dummy XML boxes the worked-out ones depend on.
 pub struct DummyIn<'a> {
-    /// the readings in use only
-    pub values: &'a [String],
-    pub low: &'a str,
-    pub hi: &'a str,
-    /// the average typed by hand, if it was
-    pub ave_by_hand: Option<&'a str>,
+    /// the screwdrivers in use only
+    pub rows: &'a [DummyRow],
     pub when: Option<DateTime<Local>>,
     pub rule: &'a ShiftRule,
 }
 
-/// Average, status, shift and shift date. "" where something needed is missing or not a number, so an
+/// Averages, status, shift and shift date. "" where something needed is missing or not a number, so an
 /// old result never stands beside new readings.
 #[derive(Debug, PartialEq, Default)]
 pub struct DummyOut {
-    pub ave: String,
+    /// one for each screwdriver
+    pub aves: Vec<String>,
     pub status: String,
     pub shift: String,
     pub shift_date: String,
@@ -155,16 +161,21 @@ pub struct DummyOut {
 
 pub fn dummy(i: &DummyIn) -> DummyOut {
     let mut out = DummyOut::default();
-    let values: Option<Vec<f64>> = i.values.iter().map(|v| number(v)).collect();
-    let values = values.filter(|v| !v.is_empty());
-    if let Some(v) = &values {
-        out.ave = crate::xmlout::num(mean2(v));
+    let mut oks = Vec::new();
+    for r in i.rows {
+        let values: Option<Vec<f64>> = r.values.iter().map(|v| number(v)).collect();
+        let values = values.filter(|v| !v.is_empty());
+        let worked_out = values.as_ref().map(|v| crate::xmlout::num(mean2(v))).unwrap_or_default();
+        // the status judges the average that is written, also one typed by hand
+        let ave = number(r.ave_by_hand.as_ref().unwrap_or(&worked_out));
+        oks.push(match (&values, ave, number(&r.low), number(&r.hi)) {
+            (Some(v), Some(ave), Some(lo), Some(hi)) => Some(judge(ave, lo, hi) && v.iter().all(|x| judge(*x, lo, hi))),
+            _ => None,
+        });
+        out.aves.push(worked_out);
     }
-    // the status judges the average that is written, also one typed by hand
-    let ave = number(i.ave_by_hand.unwrap_or(&out.ave));
-    if let (Some(v), Some(ave), Some(lo), Some(hi)) = (&values, ave, number(i.low), number(i.hi)) {
-        let ok = judge(ave, lo, hi) && v.iter().all(|x| judge(*x, lo, hi));
-        out.status = if ok { "OK" } else { "NG" }.into();
+    if let Some(oks) = oks.into_iter().collect::<Option<Vec<bool>>>().filter(|o| !o.is_empty()) {
+        out.status = if oks.iter().all(|ok| *ok) { "OK" } else { "NG" }.into();
     }
     if let Some(t) = i.when {
         let (shift, date) = ShiftRule { manual: false, ..i.rule.clone() }.at(t);
@@ -181,18 +192,18 @@ mod tests {
     use chrono::TimeZone;
 
     fn prog(bu: &str, model: &str, station: &str, jig: &str) -> Program {
-        Program { bu: bu.into(), model: model.into(), station: station.into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 5, jig: jig.into(), drivers: 1 }
+        Program { bu: bu.into(), model: model.into(), station: station.into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, more: Vec::new(), count: 5, jig: jig.into(), drivers: 1 }
     }
 
     fn form() -> ProgForm {
-        ProgForm { bu: "CISCO".into(), model: "M1".into(), station: "ST1".into(), jig: "J1".into(), unit: 2, set: "8,5".into(), max: "9".into(), low: "7".into(), count: 2, drivers: 1 }
+        ProgForm { bu: "CISCO".into(), model: "M1".into(), station: "ST1".into(), jig: "J1".into(), unit: 2, torques: vec![["8,5", "9", "7"].map(String::from), ["12", "13", "11"].map(String::from)], count: 2, drivers: 1 }
     }
 
     #[test]
     fn another_keeps_all_but_station_and_jig() {
         let f = form().for_another();
         assert_eq!(f, ProgForm { station: "".into(), jig: "".into(), ..form() });
-        assert_eq!((f.set.as_str(), f.unit, f.count, f.drivers), ("8,5", 2, 2, 1));
+        assert_eq!((f.torques, f.unit, f.count, f.drivers), (form().torques, 2, 2, 1));
     }
 
     #[test]
@@ -265,8 +276,8 @@ mod tests {
         let t = Local.with_ymd_and_hms(2026, 12, 11, 14, 5, 0).unwrap();
         let run = |v: &[&str], low: &str, hi: &str, hand: Option<&str>, when| {
             let values: Vec<String> = v.iter().map(|s| s.to_string()).collect();
-            let o = dummy(&DummyIn { values: &values, low, hi, ave_by_hand: hand, when, rule: &rule });
-            (o.ave, o.status, o.shift, o.shift_date)
+            let o = dummy(&DummyIn { rows: &[DummyRow { values, low: low.into(), hi: hi.into(), ave_by_hand: hand.map(String::from) }], when, rule: &rule });
+            (o.aves[0].clone(), o.status, o.shift, o.shift_date)
         };
         let s = |a: &str, b: &str, c: &str, d: &str| (a.to_string(), b.to_string(), c.to_string(), d.to_string());
         assert_eq!(run(&["8", "8,01"], "7", "9", None, Some(t)), s("8.01", "OK", "A", "2026-12-11"));
@@ -278,5 +289,11 @@ mod tests {
         assert_eq!(run(&["8"], "7", "9", Some("9.5"), None).1, "NG");
         assert_eq!(run(&["8"], "7", "9", Some(""), None).1, "");
         assert_eq!(run(&["nan"], "7", "9", None, None).0, "");
+        // every screwdriver by its own limits; one that is half typed leaves the status open
+        let row = |v: &str, low: &str, hi: &str| DummyRow { values: vec![v.into()], low: low.into(), hi: hi.into(), ave_by_hand: None };
+        let status = |rows: &[DummyRow]| dummy(&DummyIn { rows, when: None, rule: &rule }).status;
+        assert_eq!(status(&[row("8", "7", "9"), row("12", "11", "13")]), "OK");
+        assert_eq!(status(&[row("8", "7", "9"), row("8", "11", "13")]), "NG");
+        assert_eq!(status(&[row("6", "7", "9"), row("", "11", "13")]), "");
     }
 }

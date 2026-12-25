@@ -2,7 +2,7 @@
 // screwdriver SNs, and the station's last 30 cycles.
 
 import { Theme } from "theme.slint";
-import { Store, CellData } from "store.slint";
+import { Store, CellData, LaneData } from "store.slint";
 import { Card, Btn, Chip, Input, Row, SearchPick, SearchList } from "widgets.slint";
 import { LiveChart } from "chart.slint";
 
@@ -30,7 +30,7 @@ component LiveValue inherits Rectangle {
     Text {
         x: root.side;
         y: 1.1 * Theme.rem;
-        text: Store.lcd-record != "" ? "Memory record " + Store.lcd-record : "Live value";
+        text: Store.lcd-record != "" ? "Memory record " + Store.lcd-record : Store.live-of != "" ? Store.live-of : "Live value";
         color: Theme.display-soft;
         font-size: 1.1 * Theme.rem;
     }
@@ -275,7 +275,117 @@ component Figure inherits Rectangle {
     }
 }
 
+// One screwdriver of several: its limits, its readings and its average on one line.
+component Lane inherits Rectangle {
+    in property <LaneData> data;
+    // the room of one reading: what the name, the average and the gaps leave
+    property <length> cell-w: (root.width - 13.1 * Theme.rem) / max(1, root.data.cells.length) - 0.35 * Theme.rem;
+    min-height: 3 * Theme.rem;
+    preferred-height: 3.5 * Theme.rem;
+    vertical-stretch: 1;
+    max-height: 4.4 * Theme.rem;
+    border-radius: Theme.r-md;
+    background: root.data.now ? Theme.accent-tint : Theme.accent-tint.with-alpha(0);
+    animate background { duration: Theme.d-move; }
+    HorizontalLayout {
+        padding: 0.25 * Theme.rem;
+        spacing: 0.35 * Theme.rem;
+        VerticalLayout {
+            width: 7.6 * Theme.rem;
+            padding-left: 0.4 * Theme.rem;
+            alignment: center;
+            Text {
+                text: root.data.name;
+                color: root.data.now ? Theme.accent-ink : Theme.ink;
+                font-size: 1 * Theme.rem;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.data.limits;
+                color: Theme.faint;
+                font-size: Theme.t-small;
+                overflow: elide;
+            }
+        }
+        for c in root.data.cells: Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            border-radius: Theme.r-sm;
+            background: c.tone == "ok" ? Theme.ok-tint : c.tone == "ng" ? Theme.ng-tint : c.next ? Theme.surface : Theme.inner;
+            border-width: c.next ? 2px : 0px;
+            border-color: Theme.accent;
+            animate background { duration: Theme.d-move; }
+            VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                alignment: center;
+                Text {
+                    text: c.value;
+                    color: c.tone == "ng" ? Theme.ng-ink : c.tone == "" ? Theme.faint : Theme.ink;
+                    font-size: min(1.35 * Theme.rem, root.cell-w / 2.9);
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                // red is not the only sign
+                if c.sub != "": Text {
+                    text: c.sub == "above Hi" ? "Hi" : "Low";
+                    color: Theme.ng-ink;
+                    font-size: 0.78 * Theme.rem;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+        Rectangle {
+            width: 5 * Theme.rem;
+            border-radius: Theme.r-sm;
+            background: root.data.tone == "ok" ? Theme.ok : root.data.tone == "ng" ? Theme.ng : transparent;
+            animate background { duration: Theme.d-move; }
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.data.tone == "ok" ? "OK" : root.data.tone == "ng" ? "NG" : "Average";
+                    color: root.data.tone == "" ? Theme.faint : #ffffff;
+                    font-size: Theme.t-small;
+                    font-weight: root.data.tone == "" ? 400 : 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.data.average;
+                    color: root.data.tone == "" ? Theme.ink : #ffffff;
+                    font-size: 1.2 * Theme.rem;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component Today inherits HorizontalLayout {
+    in property <bool> short;
+    spacing: (root.short ? 0.7 : 1.5) * Theme.rem;
+    alignment: start;
+    Figure {
+        name: "OK today";
+        value: Store.today-ok;
+        tint: Theme.ok;
+    }
+    Figure {
+        name: "NG today";
+        value: Store.today-ng;
+        tint: Store.today-ng == "0" ? Theme.ink : Theme.ng-ink;
+    }
+}
+
 component CyclePanel inherits Panel {
+    property <bool> one: Store.lanes.length == 1;
+    // today's figures and the buttons share a row: in the smallest window both are kept short
+    property <bool> short: !root.one && Theme.win-width < 1250px;
     VerticalLayout {
         padding: 1.35 * Theme.rem;
         padding-top: 1.25 * Theme.rem;
@@ -297,62 +407,74 @@ component CyclePanel inherits Panel {
                 vertical-alignment: center;
             }
         }
-        HorizontalLayout {
+        if root.one: HorizontalLayout {
             height: 6.4 * Theme.rem;
             spacing: 0.6 * Theme.rem;
-            for c in Store.cells: Cell {
+            for c in Store.lanes[0].cells: Cell {
                 data: c;
             }
         }
-        HorizontalLayout {
+        if root.one: HorizontalLayout {
             spacing: 1.5 * Theme.rem;
             alignment: start;
             Figure {
                 name: "Average";
                 // the next figures stay where they are while the average comes and goes
                 min-width: 9.4 * Theme.rem;
-                value: Store.average;
+                value: Store.lanes[0].average;
             }
-            Figure {
-                name: "OK today";
-                value: Store.today-ok;
-                tint: Theme.ok;
-            }
-            Figure {
-                name: "NG today";
-                value: Store.today-ng;
-                tint: Store.today-ng == "0" ? Theme.ink : Theme.ng-ink;
+            Today { }
+        }
+        if !root.one: VerticalLayout {
+            spacing: 0.25 * Theme.rem;
+            for l in Store.lanes: Lane {
+                data: l;
             }
         }
-        Text {
+        HorizontalLayout {
             vertical-stretch: 1;
-            min-height: 0px;
-            preferred-height: 0px;
-            text: Store.status-detail;
-            wrap: word-wrap;
-            color: Theme.faint;
-            font-size: 0.95 * Theme.rem;
-            overflow: elide;
+            spacing: 0.6 * Theme.rem;
+            Text {
+                horizontal-stretch: 1;
+                min-height: 0px;
+                preferred-height: 0px;
+                text: Store.status-detail;
+                wrap: word-wrap;
+                color: Theme.faint;
+                font-size: 0.95 * Theme.rem;
+                overflow: elide;
+            }
+            // the row below has no room for it beside today's figures
+            if !root.one && Store.xml-note != "": VerticalLayout {
+                alignment: start;
+                Chip {
+                    text: Store.xml-note;
+                    tone: "wait";
+                }
+            }
         }
         HorizontalLayout {
             spacing: 0.6 * Theme.rem;
-            VerticalLayout {
+            if !root.one: Today {
+                short: root.short;
+            }
+            if root.one && Store.xml-note != "": VerticalLayout {
                 alignment: center;
-                if Store.xml-note != "": Chip {
+                Chip {
                     text: Store.xml-note;
                     tone: "wait";
                 }
             }
             Rectangle { }
             Btn {
-                text: "Undo last";
+                text: root.short ? "Undo" : "Undo last";
                 enabled: Store.can-undo;
                 clicked => {
                     Store.undo-box();
                 }
             }
             Btn {
-                text: "Reset cycle";
+                text: root.short ? "Reset" : "Reset cycle";
                 enabled: Store.can-reset;
                 clicked => {
                     Store.reset-cycle();
@@ -507,7 +629,24 @@ export component LivePage inherits Rectangle {
             action-clicked => {
                 Store.export-last30();
             }
-            LiveChart { }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 1.6 * Theme.rem;
+                for t[i] in Store.trends: VerticalLayout {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    if t.title != "": Text {
+                        text: t.title;
+                        color: Theme.subtle;
+                        font-size: Theme.t-body;
+                        font-weight: 600;
+                    }
+                    LiveChart {
+                        chart-id: "trend-" + i;
+                        data: t;
+                    }
+                }
+            }
         }
     }
     // ---- the cursor in the SN boxes

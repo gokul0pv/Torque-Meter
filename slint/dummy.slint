@@ -3,8 +3,8 @@
 // Every row of the three panels is as high as its neighbours, so the boxes line up across.
 
 import { Theme } from "theme.slint";
-import { Store } from "store.slint";
-import { Enter, Card, Btn, Input, Combo, Label, Note } from "widgets.slint";
+import { Store, DummyData } from "store.slint";
+import { Enter, Card, Btn, Input, Combo, Label, Note, HeadCell, BodyCell } from "widgets.slint";
 import { Stack } from "program.slint";
 
 // A few choices side by side, one click each. With the cursor on it: arrow keys, or the first
@@ -158,19 +158,6 @@ component Words inherits Stack {
     }
 }
 
-// a number: right-aligned, and the worked-out values follow it
-component Num inherits Stack {
-    in-out property <string> text;
-    Input {
-        preferred-width: 0px;
-        text <=> root.text;
-        right: true;
-        edited(t) => {
-            Store.x-calc();
-        }
-    }
-}
-
 component Few inherits Stack {
     in property <[string]> items;
     in-out property <int> index;
@@ -191,6 +178,13 @@ component Column inherits Card {
     horizontal-stretch: 1;
     preferred-width: 0px;
     min-width: 14 * Theme.rem;
+}
+
+// a box of the table of screwdrivers
+component Box inherits Input {
+    preferred-width: 0px;
+    min-width: 0px;
+    horizontal-stretch: 10;
 }
 
 export component DummyPage inherits Rectangle {
@@ -239,52 +233,41 @@ export component DummyPage inherits Rectangle {
                     Words { label: "Model"; text <=> Store.x-model; }
                     Words { label: "Station (also the file name)"; text <=> Store.x-station; }
                     Words { label: "Jig name"; text <=> Store.x-jig; }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                Column {
+                    title: "Cycle";
+                    Few { label: "No. of screwdriver"; items: ["1", "2", "3"]; index <=> Store.x-drivers; }
+                    Few { label: "No. of count"; items: ["1", "2", "3", "4", "5"]; index <=> Store.x-count; }
                     Stack {
                         label: "Torque unit";
                         Combo { model: Store.units; index <=> Store.x-unit; }
                     }
-                    Three {
-                        Num { label: "Set"; text <=> Store.x-set; }
-                        Num { label: "Hi"; text <=> Store.x-hi; }
-                        Num { label: "Low"; text <=> Store.x-low; }
-                    }
+                    Words { label: "Device"; text <=> Store.x-device; }
                     Rectangle { vertical-stretch: 1; }
                 }
                 Column {
-                    title: "Readings and time";
-                    Few { label: "No. of count"; items: ["1", "2", "3", "4", "5"]; index <=> Store.x-count; }
-                    Three {
-                        Num { label: "1st"; text <=> Store.x-v1; }
-                        if Store.x-count >= 1: Num { label: "2nd"; text <=> Store.x-v2; }
-                        if Store.x-count >= 2: Num { label: "3rd"; text <=> Store.x-v3; }
-                    }
-                    if Store.x-count >= 3: Three {
-                        Num { label: "4th"; text <=> Store.x-v4; }
-                        if Store.x-count >= 4: Num { label: "5th"; text <=> Store.x-v5; }
-                    }
-                    Three {
-                        AutoField { label: "Average"; right: true; text <=> Store.x-ave; by-hand <=> Store.x-hand-ave; }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            min-width: 5 * Theme.rem;
-                            preferred-width: 0px;
-                            height: 4.2 * Theme.rem;
-                            spacing: 0.3 * Theme.rem;
-                            AutoLabel {
-                                text: "Status";
-                                by-hand <=> Store.x-hand-status;
+                    title: "Result and time";
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 5 * Theme.rem;
+                        preferred-width: 0px;
+                        height: 4.2 * Theme.rem;
+                        spacing: 0.3 * Theme.rem;
+                        AutoLabel {
+                            text: "Status";
+                            by-hand <=> Store.x-hand-status;
+                        }
+                        status := Choice {
+                            items: ["OK", "NG"];
+                            property <int> now: Store.x-status == "OK" ? 0 : Store.x-status == "NG" ? 1 : -1;
+                            index: self.now;
+                            changed now => {
+                                self.index = self.now;
                             }
-                            status := Choice {
-                                items: ["OK", "NG"];
-                                property <int> now: Store.x-status == "OK" ? 0 : Store.x-status == "NG" ? 1 : -1;
-                                index: self.now;
-                                changed now => {
-                                    self.index = self.now;
-                                }
-                                picked(i) => {
-                                    Store.x-hand-status = true;
-                                    Store.x-status = i == 0 ? "OK" : "NG";
-                                }
+                            picked(i) => {
+                                Store.x-hand-status = true;
+                                Store.x-status = i == 0 ? "OK" : "NG";
                             }
                         }
                     }
@@ -310,14 +293,48 @@ export component DummyPage inherits Rectangle {
                     }
                     Rectangle { vertical-stretch: 1; }
                 }
-                Column {
-                    title: "Screwdrivers and meter";
-                    Few { label: "No. of screwdriver"; items: ["1", "2", "3"]; index <=> Store.x-drivers; }
-                    Words { label: Store.x-drivers == 0 ? "Screwdriver SN" : "Screwdriver 1 SN"; text <=> Store.x-sn-1; }
-                    if Store.x-drivers >= 1: Words { label: "Screwdriver 2 SN"; text <=> Store.x-sn-2; }
-                    if Store.x-drivers >= 2: Words { label: "Screwdriver 3 SN"; text <=> Store.x-sn-3; }
-                    Words { label: "Device"; text <=> Store.x-device; }
-                    Rectangle { vertical-stretch: 1; }
+            }
+            Card {
+                title: "Screwdrivers";
+                VerticalLayout {
+                    spacing: 0.4 * Theme.rem;
+                    HorizontalLayout {
+                        spacing: 0.45 * Theme.rem;
+                        HeadCell { width: 1.2 * Theme.rem; }
+                        HeadCell { text: "SN"; horizontal-stretch: 24; }
+                        for n in ["Set", "Hi", "Low", "1st", "2nd", "3rd", "4th", "5th", "Average"]: HeadCell {
+                            text: n;
+                            right: true;
+                            horizontal-stretch: 10;
+                        }
+                    }
+                    for r[i] in Store.x-rows: Rectangle {
+                        property <bool> used: i <= Store.x-drivers;
+                        visible: self.used;
+                        height: self.used ? Theme.control : 0px;
+                        if self.used: HorizontalLayout {
+                            spacing: 0.45 * Theme.rem;
+                            BodyCell { text: i + 1; strong: true; width: 1.2 * Theme.rem; }
+                            Box { text <=> r.sn; horizontal-stretch: 24; }
+                            Box { right: true; text <=> r.set; }
+                            Box { right: true; text <=> r.hi; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; text <=> r.low; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; text <=> r.v1; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; enabled: Store.x-count >= 1; text <=> r.v2; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; enabled: Store.x-count >= 2; text <=> r.v3; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; enabled: Store.x-count >= 3; text <=> r.v4; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; enabled: Store.x-count >= 4; text <=> r.v5; edited(t) => { Store.x-calc(); } }
+                            Box {
+                                right: true;
+                                text <=> r.ave;
+                                edited(t) => {
+                                    // emptied: worked out again
+                                    r.hand = t != "";
+                                    Store.x-calc();
+                                }
+                            }
+                        }
+                    }
                 }
             }
             HorizontalLayout {

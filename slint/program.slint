@@ -51,6 +51,63 @@ component FormCombo inherits FocusScope {
     }
 }
 
+// Set, Hi and Low of one screwdriver. All three rows are always there, so Enter can go on to one; those
+// the station does not use take no room and cannot be reached.
+component TorqueRow inherits Rectangle {
+    in property <int> slot;
+    in-out property <string> set <=> s.text;
+    in-out property <string> hi <=> h.text;
+    in-out property <string> low <=> l.text;
+    callback next();
+    property <bool> used: root.slot <= Store.f-drivers + 1;
+    public function focus-first() {
+        s.focus();
+        s.select-all();
+    }
+    visible: root.used;
+    height: root.used ? Theme.control + 0.5 * Theme.rem : 0px;
+    clip: !root.used;
+    HorizontalLayout {
+        y: 0;
+        height: Theme.control;
+        spacing: 0.6 * Theme.rem;
+        Label {
+            width: 6.6 * Theme.rem;
+            text: Store.f-drivers == 0 ? Store.units[Store.f-unit] : root.slot;
+            font-size: Theme.t-body;
+            color: Theme.ink;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        s := Input {
+            enabled: root.used;
+            preferred-width: 0px;
+            right: true;
+            accepted(t) => {
+                h.focus();
+                h.select-all();
+            }
+        }
+        h := Input {
+            enabled: root.used;
+            preferred-width: 0px;
+            right: true;
+            accepted(t) => {
+                l.focus();
+                l.select-all();
+            }
+        }
+        l := Input {
+            enabled: root.used;
+            preferred-width: 0px;
+            right: true;
+            accepted(t) => {
+                root.next();
+            }
+        }
+    }
+}
+
 // BU or Model: free text, with the names already in use listed below it.
 component NameInput inherits FocusScope {
     in property <int> level;
@@ -204,11 +261,11 @@ export component ProgramPage inherits Rectangle {
                             }
                             HeadCell { text: "Jig name"; width: 15 * root.share; }
                             HeadCell { text: "Unit"; width: 8 * root.share; }
+                            HeadCell { text: "Count"; right: true; width: 7 * root.share; }
+                            HeadCell { text: "Screwdriver"; right: true; width: 14 * root.share; }
                             HeadCell { text: "Set"; right: true; width: 11 * root.share; }
                             HeadCell { text: "Hi"; right: true; width: 11 * root.share; }
                             HeadCell { text: "Low"; right: true; width: 11 * root.share; }
-                            HeadCell { text: "Count"; right: true; width: 7 * root.share; }
-                            HeadCell { text: "Screwdrivers"; right: true; width: 14 * root.share; }
                         }
                         Rectangle {
                             y: parent.height - 1px;
@@ -219,7 +276,8 @@ export component ProgramPage inherits Rectangle {
                     ListView {
                         vertical-stretch: 1;
                         for r[i] in Store.tree: Rectangle {
-                            height: 2.4 * Theme.rem;
+                            // one line for each screwdriver
+                            height: (0.95 + 1.45 * r.lines) * Theme.rem;
                             background: r.current ? Theme.accent-tint : rta.has-hover ? Theme.inner : transparent;
                             rta := TouchArea {
                                 clicked => {
@@ -271,11 +329,11 @@ export component ProgramPage inherits Rectangle {
                                 if r.kids: BodyCell { text: r.info; tone: "faint"; width: 62 * root.share + 5 * root.col-gap; }
                                 if !r.kids: BodyCell { text: r.jig; width: 15 * root.share; }
                                 if !r.kids: BodyCell { text: r.unit; width: 8 * root.share; }
+                                if !r.kids: BodyCell { text: r.count; right: true; width: 7 * root.share; }
+                                if !r.kids: BodyCell { text: r.drivers; right: true; width: 14 * root.share; }
                                 if !r.kids: BodyCell { text: r.set; right: true; width: 11 * root.share; }
                                 if !r.kids: BodyCell { text: r.hi; right: true; width: 11 * root.share; }
                                 if !r.kids: BodyCell { text: r.low; right: true; width: 11 * root.share; }
-                                if !r.kids: BodyCell { text: r.count; right: true; width: 7 * root.share; }
-                                if !r.kids: BodyCell { text: r.drivers; right: true; width: 14 * root.share; }
                             }
                             Rectangle {
                                 y: parent.height - 1px;
@@ -402,6 +460,18 @@ export component ProgramPage inherits Rectangle {
                         level: 1;
                         text <=> Store.f-model;
                         next => {
+                            drivers.focus-field();
+                        }
+                    }
+                }
+                Row {
+                    label-width: 9.6 * Theme.rem;
+                    label: "No. of screwdriver";
+                    drivers := FormCombo {
+                        model: ["1", "2", "3"];
+                        digits: true;
+                        index <=> Store.f-drivers;
+                        next => {
                             stn.focus();
                         }
                     }
@@ -440,46 +510,7 @@ export component ProgramPage inherits Rectangle {
                         model: Store.units;
                         index <=> Store.f-unit;
                         next => {
-                            set.focus();
-                            set.select-all();
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 0.6 * Theme.rem;
-                    Stack {
-                        label: "Set torque";
-                        set := Input {
-                            preferred-width: 0px;
-                            right: true;
-                            text <=> Store.f-set;
-                            accepted(t) => {
-                                hi.focus();
-                                hi.select-all();
-                            }
-                        }
-                    }
-                    Stack {
-                        label: "Hi torque";
-                        hi := Input {
-                            preferred-width: 0px;
-                            right: true;
-                            text <=> Store.f-max;
-                            accepted(t) => {
-                                low.focus();
-                                low.select-all();
-                            }
-                        }
-                    }
-                    Stack {
-                        label: "Low torque";
-                        low := Input {
-                            preferred-width: 0px;
-                            right: true;
-                            text <=> Store.f-low;
-                            accepted(t) => {
-                                count.focus-field();
-                            }
+                            count.focus-field();
                         }
                     }
                 }
@@ -491,17 +522,51 @@ export component ProgramPage inherits Rectangle {
                         digits: true;
                         index <=> Store.f-count;
                         next => {
-                            drivers.focus-field();
+                            t1.focus-first();
                         }
                     }
                 }
-                Row {
-                    label-width: 9.6 * Theme.rem;
-                    label: "No. of screwdriver";
-                    drivers := FormCombo {
-                        model: ["1", "2", "3"];
-                        digits: true;
-                        index <=> Store.f-drivers;
+                // ---- the torque of each screwdriver
+                VerticalLayout {
+                    HorizontalLayout {
+                        height: 1.7 * Theme.rem;
+                        spacing: 0.6 * Theme.rem;
+                        Label {
+                            width: 6.6 * Theme.rem;
+                            text: Store.f-drivers == 0 ? "Torque" : "Screwdriver";
+                            vertical-alignment: center;
+                        }
+                        for name in ["Set", "Hi", "Low"]: Label {
+                            horizontal-stretch: 1;
+                            preferred-width: 0px;
+                            text: name;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                    t1 := TorqueRow {
+                        slot: 1;
+                        set <=> Store.f-set;
+                        hi <=> Store.f-max;
+                        low <=> Store.f-low;
+                        next => {
+                            if Store.f-drivers >= 1 { t2.focus-first(); } else { Store.prog-save(); }
+                        }
+                    }
+                    t2 := TorqueRow {
+                        slot: 2;
+                        set <=> Store.f-set-2;
+                        hi <=> Store.f-max-2;
+                        low <=> Store.f-low-2;
+                        next => {
+                            if Store.f-drivers >= 2 { t3.focus-first(); } else { Store.prog-save(); }
+                        }
+                    }
+                    t3 := TorqueRow {
+                        slot: 3;
+                        set <=> Store.f-set-3;
+                        hi <=> Store.f-max-3;
+                        low <=> Store.f-low-3;
                         next => {
                             Store.prog-save();
                         }

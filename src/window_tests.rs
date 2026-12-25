@@ -61,9 +61,10 @@ fn settings(dir: &Path) -> Settings {
     Settings { data_dir: dir.join("data").display().to_string(), xml_dir: dir.join("xml").display().to_string(), demo: false, ..Settings::default() }
 }
 
-/// 8.00 within 7.00 … 9.00 lbf·in.
+/// 8.00 within 7.00 … 9.00 lbf·in for every screwdriver.
 fn prog(station: &str, jig: &str, drivers: u32, count: u32) -> Program {
-    Program { bu: "CISCO".into(), model: "FIC30480".into(), station: station.into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count, jig: jig.into(), drivers }
+    let more = vec![Torque { set: 8.0, max: 9.0, low: 7.0 }; drivers as usize - 1];
+    Program { bu: "CISCO".into(), model: "FIC30480".into(), station: station.into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, more, count, jig: jig.into(), drivers }
 }
 
 /// The line the KTM-150 sends (see frame.rs); `rec` is "" for a live peak.
@@ -88,6 +89,24 @@ fn elements(entry: &str) -> Vec<(String, String)> {
         let text = rest.strip_suffix(&format!("</{}>", name)).unwrap_or_else(|| panic!("end of {}: {}", name, l));
         (name.to_string(), text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&"))
     }).collect()
+}
+
+/// What the XML has after Device: torque, readings and average of screwdrivers 2 and 3 (None: not
+/// used), then each screwdriver's own result.
+fn more_elements(rows: [Option<([&str; 3], &[&str], &str)>; 2], status: [&str; 3]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (r, d) in rows.iter().zip(["2", "3"]) {
+        let mut put = |name: &str, v: &str| out.push((format!("{}_{}", name, d), v.to_string()));
+        for (k, name) in ["Set_Torque", "Hi_Torque", "Low_Torque"].iter().enumerate() {
+            put(name, r.map_or("", |r| r.0[k]));
+        }
+        for (k, name) in ["Torque_1st", "Torque_2nd", "Torque_3rd", "Torque_4th", "Torque_5th"].iter().enumerate() {
+            put(name, r.and_then(|r| r.1.get(k).copied()).unwrap_or(""));
+        }
+        put("Average_Torque", r.map_or("", |r| r.2));
+    }
+    out.extend(["Screwdriver_Status", "Screwdriver_Status_2", "Screwdriver_Status_3"].iter().zip(status).map(|(a, b)| (a.to_string(), b.to_string())));
+    out
 }
 
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -260,8 +279,12 @@ impl Win {
     fn cycle(&self, sns: &[String], values: &[&str]) {
         self.type_all(sns);
         let (cycles, _) = self.progress();
-        for v in values {
-            assert!(self.read(v), "{} counted: {}", v, self.status());
+        // the same readings for every screwdriver
+        let need = self.s.borrow().sn_need();
+        for _ in 0..need {
+            for v in values {
+                assert!(self.read(v), "{} counted: {}", v, self.status());
+            }
         }
         assert_eq!(self.progress(), (cycles + 1, 0), "the cycle is finished");
         self.written();
@@ -271,10 +294,9 @@ impl Win {
         self.s.borrow().history.last().unwrap().clone()
     }
 
-    /// How many cycles Live's chart shows: each has its own time under it.
+    /// How many cycles Live's chart shows (the first screwdriver's): a point for each.
     fn chart_cycles(&self) -> usize {
-        use slint::Model;
-        self.st().get_ch_trend().labels.iter().filter(|l| l.text.contains(':')).count()
+        self.st().get_trends().row_data(0).unwrap().run.dots.row_count()
     }
 
     /// The CSV Live's download writes for the station selected now, without its header.
@@ -316,6 +338,9 @@ fn no_reading_counts_until_every_sn_is_in() {
                 assert!(w.read("8.0"), "{:?}: {}", order, w.status());
                 assert_eq!(w.taken()[..need], sns[..], "{:?}", order);
                 assert!(w.read("8.2"));
+                for _ in 1..need {
+                    assert!(w.read("8.1") && w.read("8.3"));
+                }
                 w.written();
                 assert_eq!((w.verdict(), w.boxes()), ("OK", Default::default()), "boxes ready for the next part");
                 assert_eq!(w.taken(), <[String; 3]>::default());
@@ -347,7 +372,9 @@ fn one_screwdriver_cannot_stand_for_two() {
             assert_eq!((w.boxes()[second].as_str(), w.taken()[second].as_str()), ("", ""));
             assert!(!w.read("8.0"));
             w.type_sn(second, "KTM-8", true);
-            assert!(w.read("8.0"), "{}", w.status());
+            for _ in 0..need {
+                assert!(w.read("8.0"), "{}", w.status());
+            }
             w.written();
             assert_eq!((w.last().sns[first].as_str(), w.last().sns[second].as_str()), ("KTM-7", "KTM-8"));
         }
@@ -387,7 +414,7 @@ fn an_sn_changed_in_mid_cycle_is_refused() {
             assert_eq!((&w.boxes()[..need], &w.taken()[..need]), (&sns[..], &sns[..]));
             assert_eq!(w.progress().1, 1);
         }
-        for v in ["8.2", "8.3", "8.4", "8.5"] {
+        for v in ["8.2", "8.3", "8.4", "8.5"].iter().chain(["8.0"; 5].iter().cycle().take(5 * (need - 1))) {
             assert!(w.read(v));
         }
         w.written();
@@ -408,7 +435,9 @@ fn sns_typed_ahead_after_a_finished_cycle() {
     }
     assert!(w.read("8.0"));
     assert_eq!((w.verdict(), w.progress()), ("", (1, 1)));
-    assert!(w.read("8.0"));
+    for _ in 1..6 {
+        assert!(w.read("8.0"));
+    }
     w.written();
     let sns: Vec<Vec<String>> = w.s.borrow().history.iter().map(|r| r.sns.clone()).collect();
     assert_eq!(sns, vec![names("ONE", 3), names("TWO", 3)]);
@@ -545,7 +574,9 @@ fn switching_station_drops_hidden_sns_and_the_half_done_cycle() {
     w.station("S3");
     assert!(!w.read("8.0"), "the SNs nobody saw are gone");
     w.type_all(&names("B", 3));
-    assert!(w.read("8.0") && w.read("8.1"));
+    for _ in 0..3 {
+        assert!(w.read("8.0") && w.read("8.1"));
+    }
     w.written();
     assert_eq!((w.progress().0, w.last().sns), (1, names("B", 3)));
 }
@@ -621,13 +652,18 @@ fn the_xml_holds_what_was_entered() {
         let (drivers, count) = ((i + 1).to_string(), format!("{0}/{0}", p.count));
         let time = r.time.format("%Y-%m-%d %H:%M:%S").to_string();
         let (sh, sd) = Settings::default().shift.at(r.time);
-        assert_eq!(elements(&entries[0]), pairs(&[
+        let shown: Vec<String> = (0..p.count as usize).map(torque).collect();
+        let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+        let more = |d: usize| (d <= i).then_some((["8.00", "9.00", "7.00"], &shown[..], results[i].0));
+        let own = |d: usize| if d <= i { results[i].1 } else { "" };
+        let first = pairs(&[
             ("BU", "CISCO"), ("Model", "FIC30480"), ("Station", &p.station), ("Jig_Name", &p.jig), ("No_of_Screwdriver", &drivers),
             ("Screwdriver_SN", sn(0)), ("Screwdriver_SN_2", sn(1)), ("Screwdriver_SN_3", sn(2)),
             ("Torque_Unit", "lbf.in"), ("Set_Torque", "8.00"), ("Hi_Torque", "9.00"), ("Low_Torque", "7.00"), ("No_of_Count", &count),
             ("Torque_1st", &torque(0)), ("Torque_2nd", &torque(1)), ("Torque_3rd", &torque(2)), ("Torque_4th", &torque(3)), ("Torque_5th", &torque(4)),
             ("Average_Torque", results[i].0), ("Status", results[i].1), ("Shift", &sh), ("Shift_Date", &sd), ("Date_Time", &time), ("Device", "KTM-150"),
-        ]));
+        ]);
+        assert_eq!(elements(&entries[0]), [first, more_elements([more(1), more(2)], [own(0), own(1), own(2)])].concat());
         assert_eq!(r.xml, format!("{}.xml", p.station));
     }
 }
@@ -658,7 +694,8 @@ fn the_dummy_xml_holds_what_was_typed() {
     w.page("dummy");
     w.st().invoke_x_fill();
     let st = w.st();
-    assert_eq!([st.get_x_station(), st.get_x_jig(), st.get_x_sn_1(), st.get_x_sn_2(), st.get_x_sn_3()], ["REAL", "J-REAL", "LIVE-1", "LIVE-2", ""]);
+    assert_eq!([st.get_x_station(), st.get_x_jig()], ["REAL", "J-REAL"]);
+    assert_eq!(x_rows(&st).iter().map(|r| r.sn.to_string()).collect::<Vec<_>>(), ["LIVE-1", "LIVE-2", ""]);
     assert_eq!(st.get_x_drivers(), 1);
     for need in 1..=3 {
         st.set_x_bu("BU-X".into());
@@ -667,18 +704,16 @@ fn the_dummy_xml_holds_what_was_typed() {
         st.set_x_jig("JIG-X".into());
         st.set_x_drivers(need - 1);
         // text in a box the page does not show stays out of the file
-        st.set_x_sn_1("X-1".into());
-        st.set_x_sn_2("X-2".into());
-        st.set_x_sn_3("X-3".into());
         st.set_x_unit(Unit::LbfIn.index() as i32);
-        st.set_x_set("8".into());
-        st.set_x_hi("9".into());
-        st.set_x_low("7".into());
         st.set_x_count(1);
-        st.set_x_v1("8".into());
-        st.set_x_v2("8,5".into());
-        st.set_x_v3("1".into());
-        st.set_x_ave("8.25".into());
+        let row = |sn: &str, t: [&str; 3], v: [&str; 2], ave: &str| DummyData {
+            sn: sn.into(), set: t[0].into(), hi: t[1].into(), low: t[2].into(), v1: v[0].into(), v2: v[1].into(), v3: "1".into(), ave: ave.into(), ..Default::default()
+        };
+        st.set_x_rows(model(vec![
+            row("X-1", ["8", "9", "7"], ["8", "8,5"], "8.25"),
+            row("X-2", ["12", "13", "11"], ["12", "12.2"], "12.1"),
+            row("X-3", ["4", "5", "3"], ["4", "6"], "5"),
+        ]));
         st.set_x_status("OK".into());
         st.set_x_date("2026-12-11".into());
         st.set_x_time("14:05:00".into());
@@ -691,13 +726,16 @@ fn the_dummy_xml_holds_what_was_typed() {
         assert_eq!(entries.len(), 1, "{}", st.get_x_note());
         let (station, drivers) = (format!("X{}", need), need.to_string());
         let sn = |i: i32, t: &'static str| if i <= need { t } else { "" };
-        assert_eq!(elements(&entries[0]), pairs(&[
+        let first = pairs(&[
             ("BU", "BU-X"), ("Model", "M-X"), ("Station", &station), ("Jig_Name", "JIG-X"), ("No_of_Screwdriver", &drivers),
             ("Screwdriver_SN", "X-1"), ("Screwdriver_SN_2", sn(2, "X-2")), ("Screwdriver_SN_3", sn(3, "X-3")),
             ("Torque_Unit", "lbf.in"), ("Set_Torque", "8.00"), ("Hi_Torque", "9.00"), ("Low_Torque", "7.00"), ("No_of_Count", "2/2"),
             ("Torque_1st", "8.00"), ("Torque_2nd", "8.50"), ("Torque_3rd", ""), ("Torque_4th", ""), ("Torque_5th", ""),
             ("Average_Torque", "8.25"), ("Status", "OK"), ("Shift", "A"), ("Shift_Date", "2026-12-11"), ("Date_Time", "2026-12-11 14:05:00"), ("Device", "DEV"),
-        ]));
+        ]);
+        let (b, c) = ((["12.00", "13.00", "11.00"], &["12.00", "12.20"][..], "12.10"), (["4.00", "5.00", "3.00"], &["4.00", "6.00"][..], "5.00"));
+        let more = more_elements([(need >= 2).then_some(b), (need >= 3).then_some(c)], ["OK", sn(2, "OK"), sn(3, "NG")]);
+        assert_eq!(elements(&entries[0]), [first, more].concat());
     }
     // it never takes the place of results that were not picked up yet, and is no cycle itself
     w.page("live");
@@ -718,7 +756,8 @@ fn the_dummy_form_never_mixes_two_stations() {
         w.page("dummy");
         w.st().invoke_x_fill();
         let st = w.st();
-        [st.get_x_station(), st.get_x_jig(), st.get_x_sn_1(), st.get_x_v1(), st.get_x_status()].map(String::from)
+        let r = x_rows(&st)[0].clone();
+        [st.get_x_station(), st.get_x_jig(), r.sn, r.v1, st.get_x_status()].map(String::from)
     };
     w.station("A");
     w.cycle(&names("DRIVER-A", 1), &["8.10"]);
@@ -777,6 +816,13 @@ impl Win {
         st.set_f_set(ss(p.set.to_string()));
         st.set_f_max(ss(p.max.to_string()));
         st.set_f_low(ss(p.low.to_string()));
+        let (b, c) = (p.torque(1), p.torque(2));
+        st.set_f_set_2(ss(b.set.to_string()));
+        st.set_f_max_2(ss(b.max.to_string()));
+        st.set_f_low_2(ss(b.low.to_string()));
+        st.set_f_set_3(ss(c.set.to_string()));
+        st.set_f_max_3(ss(c.max.to_string()));
+        st.set_f_low_3(ss(c.low.to_string()));
         st.set_f_count(p.count as i32 - 1);
         st.set_f_jig(ss(&p.jig));
         st.set_f_drivers(p.drivers as i32 - 1);
@@ -813,7 +859,7 @@ fn programs_keep_their_jig_and_screwdrivers() {
     w.page("program");
     w.st().invoke_prog_select(1);
     assert_eq!((w.st().get_f_station().as_str(), w.st().get_f_jig().as_str(), w.st().get_f_drivers()), ("P2", "", 1));
-    want[1] = Program { jig: "J 2".into(), drivers: 3, ..want[1].clone() };
+    want[1] = prog("P2", "J 2", 3, 1);
     w.fill_program(&want[1]);
     w.st().invoke_prog_save();
     assert_eq!(w.on_disk(), want);
@@ -846,10 +892,147 @@ fn programs_keep_their_jig_and_screwdrivers() {
     assert_eq!(w.on_disk(), all[1..]);
 }
 
+/// Three screwdrivers, each with its own torque.
+fn three() -> Program {
+    let more = vec![Torque { set: 12.0, max: 13.0, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 }];
+    Program { more, ..prog("S3", "J3", 3, 2) }
+}
+
+#[test]
+fn a_program_is_typed_from_the_top_to_the_last_torque() {
+    let (w, _dir) = Win::with("typed_program", &[]);
+    w.page("program");
+    w.st().invoke_prog_new();
+    w.pump();
+    // BU, Model, No. of screwdriver, Station, Jig name, unit, count, then a row for each screwdriver
+    w.keys("CISCO\nFIC30480\n3\nS3\nJ3\n\n2\n8\n9\n7\n12\n13\n11\n4\n5\n3\n");
+    assert_eq!(w.st().get_prog_note_tone(), "ok", "{}", w.st().get_prog_note());
+    assert_eq!(w.on_disk(), [three()]);
+    // the values can be changed and saved again, as often as wanted
+    for set in [12.1, 12.2, 12.3] {
+        w.st().set_f_set_2(ss(set.to_string()));
+        w.st().invoke_prog_save();
+        assert_eq!(w.st().get_prog_note_tone(), "ok", "{}", w.st().get_prog_note());
+        assert_eq!(w.on_disk()[0].torque(1).set, set);
+    }
+    // with fewer screwdrivers Enter saves after the last one shown, and what is hidden is not kept
+    w.st().invoke_prog_new();
+    w.pump();
+    w.keys("CISCO\nFIC30480\n2\nS2\n\n\n1\n8\n9\n7\n12\n13\n11\n");
+    assert_eq!(w.on_disk()[1].torques(), three().torques()[..2]);
+    // a torque left open is told by its screwdriver, nothing is saved
+    w.st().invoke_prog_select(1);
+    w.st().set_f_drivers(2);
+    w.st().invoke_prog_save();
+    assert_eq!(w.st().get_prog_note(), "Screwdriver 3: Set torque must be a number above 0");
+    assert_eq!(w.on_disk()[1].drivers, 2);
+}
+
+#[test]
+fn every_screwdriver_is_measured_by_its_own_torque() {
+    let dir = folder("own_torque");
+    let cfg = Settings { xml_ok_only: false, ..settings(&dir) };
+    programs::save(&cfg.data(), &[three()]).unwrap();
+    let w = Win::open(cfg);
+    let lanes = || w.st().get_lanes().iter().map(|l| (l.limits.to_string(), l.average.to_string(), l.tone.to_string(), l.now)).collect::<Vec<_>>();
+    let lane = |limits: &str, average: &str, tone: &str, now: bool| (limits.to_string(), average.to_string(), tone.to_string(), now);
+    let live = || [w.st().get_live_of(), w.st().get_live_word(), w.st().get_bar_low()].map(String::from);
+    w.type_all(&names("A", 3));
+    assert_eq!(lanes()[1], lane("11.00 to 13.00", "–", "", false));
+    assert!(w.read("8.0") && w.read("8.2"));
+    assert_eq!(lanes(), [lane("7.00 to 9.00", "8.10", "ok", false), lane("11.00 to 13.00", "–", "", true), lane("3.00 to 5.00", "–", "", false)]);
+    // the value on the display is still that of screwdriver 1, though the next one is for 2
+    assert_eq!(live(), ["Screwdriver 1", "Inside limits", "7.00"]);
+    assert_eq!(w.status(), "Screwdriver 1 is OK. Now screwdriver 2");
+    assert!(w.read("12.0"));
+    assert_eq!(live(), ["Screwdriver 2", "Inside limits", "11.00"]);
+    assert_eq!(w.demo_set(), 12.0);
+    // taken back into the screwdriver before
+    w.st().invoke_undo_box();
+    w.st().invoke_undo_box();
+    assert_eq!(w.progress().1, 1);
+    assert!(lanes()[0].3 && !lanes()[1].3);
+    for v in ["8.2", "12.0", "12.5", "4.0", "4.2"] {
+        assert!(w.read(v));
+    }
+    w.written();
+    assert_eq!((w.verdict(), w.status().starts_with("All 3 screwdrivers are inside their limits")), ("OK", true), "{}", w.status());
+    // 8.0 is right for screwdriver 1 only
+    w.type_all(&names("B", 3));
+    for v in ["8.0", "8.0", "12.0", "8.0"] {
+        assert!(w.read(v));
+    }
+    assert_eq!(live(), ["Screwdriver 2", "Below Low", "11.00"]);
+    assert_eq!(w.status(), "Screwdriver 2 is NG. Now screwdriver 3");
+    assert!(w.read("4.0") && w.read("4.0"));
+    w.written();
+    assert_eq!(w.verdict(), "NG");
+    assert!(w.status().starts_with("Screwdriver 2: 2nd reading 8.00 is below Low 11.00"), "{}", w.status());
+    // the files
+    let r = w.last();
+    let all_bad = crate::cycle::Outcome { checks: (0..3).map(|i| Check::new(three().torque(i), &[20.0, 20.0])).collect(), ok: false, time: r.time, shift: String::new(), shift_date: String::new() };
+    assert_eq!(crate::gui::ng_reason(&all_bad), "All 3 screwdrivers are NG");
+    assert_eq!((1..3).map(|i| r.check(i).unwrap().torque).collect::<Vec<_>>(), three().more);
+    assert_eq!((r.values.clone(), r.check(1).unwrap().values, r.check(2).unwrap().values), (vec![8.0, 8.0], vec![12.0, 8.0], vec![4.0, 4.0]));
+    // the file has whole seconds
+    let saved = history::load_all(&w.s.borrow().cfg.data()).pop().unwrap();
+    assert_eq!(saved, Record { time: saved.time, ..r });
+    let ng = elements(&xmlout::entries(&dir.join("xml").join("S3.xml")).unwrap()[1]);
+    let x = |name: &str| ng.iter().find(|e| e.0 == name).unwrap().1.as_str();
+    assert_eq!([x("Status"), x("Screwdriver_Status"), x("Screwdriver_Status_2"), x("Screwdriver_Status_3")], ["NG", "OK", "NG", "OK"]);
+    assert_eq!([x("Set_Torque"), x("Set_Torque_2"), x("Low_Torque_3"), x("Torque_2nd_2"), x("Average_Torque_2")], ["8.00", "12.00", "3.00", "8.00", "10.00"]);
+    // a chart for each, and Analyse one at a time
+    assert_eq!(w.st().get_trends().iter().map(|t| t.title.to_string()).collect::<Vec<_>>(), ["Screwdriver 1", "Screwdriver 2", "Screwdriver 3"]);
+    w.page("analyse");
+    for (d, ng) in [(0, "0"), (1, "1"), (2, "0")] {
+        w.st().invoke_a_pick_driver(d);
+        assert_eq!(w.st().get_a_stats().row_data(2).unwrap().value, ng, "screwdriver {}", d + 1);
+        assert_eq!(w.st().get_history().row_data(0).unwrap().sns, format!("B-{}", d + 1));
+    }
+    // another torque on the Program page is what Live measures by
+    w.page("program");
+    w.st().invoke_prog_select(0);
+    assert_eq!([w.st().get_f_set_2(), w.st().get_f_max_2(), w.st().get_f_low_2()], ["12", "13", "11"]);
+    w.st().set_f_low_2("7.5".into());
+    w.st().invoke_prog_save();
+    w.page("live");
+    w.type_all(&names("C", 3));
+    for v in ["8.0", "8.0", "12.0", "8.0", "4.0", "4.0"] {
+        assert!(w.read(v));
+    }
+    w.written();
+    assert_eq!(w.verdict(), "OK");
+}
+
+#[test]
+fn the_dummy_works_out_every_screwdriver() {
+    let (w, _dir) = Win::with("dummy_rows", &[three()]);
+    w.cycle(&names("A", 3), &["8.0", "4.0"]);
+    w.page("dummy");
+    let rows = || x_rows(&w.st()).iter().map(|r| [&r.sn, &r.set, &r.v2, &r.ave].map(|s| s.to_string())).collect::<Vec<_>>();
+    assert_eq!(rows(), [["A-1", "8.00", "4.00", "6.00"], ["A-2", "12.00", "4.00", "6.00"], ["A-3", "4.00", "4.00", "6.00"]]);
+    let set = |d: usize, v: &str| {
+        let r = x_rows(&w.st())[d].clone();
+        w.st().get_x_rows().set_row_data(d, DummyData { v1: v.into(), v2: v.into(), ..r });
+        w.st().invoke_x_calc();
+    };
+    set(0, "8");
+    set(1, "12");
+    assert_eq!(w.st().get_x_status(), "NG");
+    set(2, "4");
+    assert_eq!((w.st().get_x_status().as_str(), rows()[1][3].as_str()), ("OK", "12.00"));
+}
+
+impl Win {
+    /// Where the demo meter's peaks sit.
+    fn demo_set(&self) -> f64 {
+        self.s.borrow().demo_centre.get()
+    }
+}
+
 /// The tree and the form of the Program page.
 impl Win {
     fn row(&self, label: &str) -> i32 {
-        use slint::Model;
         self.st().get_tree().iter().position(|r| r.label == label).unwrap_or_else(|| panic!("{} is not in the tree", label)) as i32
     }
 
@@ -999,11 +1182,11 @@ fn the_dummy_form_is_filled_once_only() {
     assert_eq!(w.st().get_x_station(), "S1", "filled from Live the first time");
     assert_ne!(w.st().get_x_date(), "");
     w.st().set_x_station("TYPED".into());
-    w.st().set_x_sn_1("SN-TYPED".into());
+    w.st().get_x_rows().set_row_data(0, DummyData { sn: "SN-TYPED".into(), ..Default::default() });
     w.st().set_x_date("".into());
     w.page("live");
     w.page("dummy");
-    assert_eq!([w.st().get_x_station(), w.st().get_x_sn_1(), w.st().get_x_date()], ["TYPED", "SN-TYPED", ""]);
+    assert_eq!([w.st().get_x_station(), x_rows(&w.st())[0].sn.clone(), w.st().get_x_date()], ["TYPED", "SN-TYPED", ""]);
 }
 
 #[test]
@@ -1209,7 +1392,7 @@ fn pictures() {
     let list = [
         prog("MARIPOSA_CPU_POWER_PVBA_SCREWING-01", "JIG-07", 1, 5),
         prog("STATION-2", "", 2, 3),
-        prog("STATION-3", "JIG-12-WITH-A-LONG-NAME-FOR-THE-THIRD-STATION", 3, 5),
+        Program { more: vec![Torque { set: 12.0, max: 13.0, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 }], ..prog("STATION-3", "JIG-12-WITH-A-LONG-NAME-FOR-THE-THIRD-STATION", 3, 5) },
         prog("STATION-30", "JIG-30", 2, 5),
     ];
     programs::save(&cfg.data(), &list).unwrap();
@@ -1220,7 +1403,7 @@ fn pictures() {
         let (shift, shift_date) = cfg.shift.at(time);
         history::append(&cfg.data(), &Record {
             time, bu: p.bu.clone(), model: p.model.clone(), station: p.station.clone(), unit: p.unit, set: p.set, max: p.max, low: p.low, count: p.count,
-            values: vec![v, v - 0.05, v + 0.05, v, v], ave: v, ok: judge(v - 0.05, p.low, p.max) && judge(v + 0.05, p.low, p.max), xml: "STATION-30.xml".into(),
+            values: vec![v, v - 0.05, v + 0.05, v, v], ave: v, more: vec![Check::new(p.torque(1), &[v - 1.0, v - 0.9, v - 1.1, v - 1.0, v - 1.0]); 1], ok: judge(v - 0.05, p.low, p.max) && judge(v + 0.05, p.low, p.max), xml: "STATION-30.xml".into(),
             sns: names("SN-000", 2), shift, shift_date, jig: p.jig.clone(), drivers: p.drivers,
         }).unwrap();
     }
@@ -1250,9 +1433,13 @@ fn pictures() {
         for (verdict, first) in [("OK", "8.0"), ("NG", "9.6")] {
             let values = [first, "8.1", "7.8", "8.3", "8.2"];
             w.cycle(&names("KTM-SN-0000", p.drivers as usize), &values[..p.count as usize]);
-            assert_eq!(w.verdict(), verdict);
+            assert_eq!(w.verdict(), if p.station == "STATION-3" { "NG" } else { verdict });
             shoot(&format!("live_{}_{}", name, verdict));
         }
+        w.st().set_xml_note("XML is off".into());
+        w.st().set_today_ok("128".into());
+        w.st().set_today_ng("14".into());
+        shoot(&format!("live_{}_note", name));
     }
     w.st().set_engineer(true);
     for page in ["program", "dummy", "analyse", "settings", "meter"] {

@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
-use crate::programs::MAX_DRIVERS;
+use crate::cycle::Check;
+use crate::programs::{Torque, MAX_DRIVERS};
 use crate::units::Unit;
 
-pub const HEADER: &str = "Date_Time,BU,Model,Station,Unit,Set,Hi,Low,Count,1st_Torque,2nd_Torque,3rd_Torque,4th_Torque,5th_Torque,Average_Torque,Status,XML,Screwdriver_SN,Shift,Shift_Date,Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3";
+pub const HEADER: &str = "Date_Time,BU,Model,Station,Unit,Set,Hi,Low,Count,1st_Torque,2nd_Torque,3rd_Torque,4th_Torque,5th_Torque,Average_Torque,Status,XML,Screwdriver_SN,Shift,Shift_Date,Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3,Set_2,Hi_2,Low_2,1st_Torque_2,2nd_Torque_2,3rd_Torque_2,4th_Torque_2,5th_Torque_2,Average_Torque_2,Set_3,Hi_3,Low_3,1st_Torque_3,2nd_Torque_3,3rd_Torque_3,4th_Torque_3,5th_Torque_3,Average_Torque_3";
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Record {
@@ -18,12 +19,16 @@ pub struct Record {
     pub model: String,
     pub station: String,
     pub unit: Unit,
+    /// screwdriver 1: its torque, readings and average
     pub set: f64,
     pub max: f64,
     pub low: f64,
     pub count: u32,
     pub values: Vec<f64>,
     pub ave: f64,
+    /// screwdrivers 2 and 3. None in a row of version 1.2, which had one torque for all
+    pub more: Vec<Check>,
+    /// all screwdrivers together
     pub ok: bool,
     pub xml: String,
     /// the screwdrivers' serial numbers typed on Live, one for each screwdriver
@@ -38,6 +43,14 @@ pub struct Record {
 impl Record {
     pub fn key(&self) -> String {
         format!("{} · {} · {}", self.bu, self.model, self.station)
+    }
+
+    /// The screwdriver at `i`, counted from 0; None where the row has nothing of it.
+    pub fn check(&self, i: usize) -> Option<Check> {
+        match i.checked_sub(1) {
+            None => Some(Check { torque: Torque { set: self.set, max: self.max, low: self.low }, values: self.values.clone(), ave: self.ave }),
+            Some(k) => self.more.get(k).cloned(),
+        }
     }
 }
 
@@ -69,6 +82,9 @@ pub fn split_csv(line: &str) -> Vec<String> {
     out
 }
 
+/// Columns each of screwdrivers 2 and 3 has at the end of a row.
+const MORE_COLUMNS: usize = 9;
+
 pub fn row(r: &Record) -> String {
     let mut f: Vec<String> = vec![
         r.time.format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -95,6 +111,16 @@ pub fn row(r: &Record) -> String {
     f.push(r.drivers.to_string());
     f.push(sn(1));
     f.push(sn(2));
+    for k in 0..MAX_DRIVERS as usize - 1 {
+        match r.more.get(k) {
+            Some(c) => {
+                f.extend([c.torque.set, c.torque.max, c.torque.low].map(|v| format!("{:.2}", v)));
+                f.extend((0..5).map(|i| c.values.get(i).map(|v| format!("{:.2}", v)).unwrap_or_default()));
+                f.push(format!("{:.2}", c.ave));
+            }
+            None => f.extend(vec![String::new(); MORE_COLUMNS]),
+        }
+    }
     f.join(",")
 }
 
@@ -105,11 +131,18 @@ pub fn parse_row(line: &str) -> Option<Record> {
     }
     let naive = NaiveDateTime::parse_from_str(&f[0], "%Y-%m-%d %H:%M:%S").ok()?;
     let time = Local.from_local_datetime(&naive).earliest()?;
-    let n = |i: usize| f[i].trim().parse::<f64>().ok();
+    let n = |i: usize| f.get(i).and_then(|t| t.trim().parse::<f64>().ok());
     let values = (9..14).filter_map(n).collect();
     let text = |i: usize| f.get(i).cloned().unwrap_or_default();
     let drivers = f.get(21).and_then(|d| d.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, MAX_DRIVERS);
     let sns = [17, 22, 23].iter().take(drivers as usize).map(|&i| text(i)).collect();
+    let more = (1..drivers as usize)
+        .map_while(|k| {
+            let at = 24 + (k - 1) * MORE_COLUMNS;
+            let torque = Torque { set: n(at)?, max: n(at + 1)?, low: n(at + 2)? };
+            Some(Check { torque, values: (at + 3..at + 8).filter_map(n).collect(), ave: n(at + 8)? })
+        })
+        .collect();
     Some(Record {
         time,
         bu: f[1].clone(),
@@ -122,6 +155,7 @@ pub fn parse_row(line: &str) -> Option<Record> {
         count: f[8].trim().parse().ok()?,
         values,
         ave: n(14)?,
+        more,
         ok: f[15].trim().eq_ignore_ascii_case("OK"),
         xml: text(16),
         sns,
@@ -268,7 +302,7 @@ mod tests {
         let time = Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
         Record {
             time, bu: "CISCO".into(), model: "M,1".into(), station: "ST\"1".into(), unit: Unit::LbfIn,
-            set: 8.0, max: 9.0, low: 7.0, count: 3, values: vec![8.0, 8.2, 7.9], ave: 8.03, ok: true, xml: "a.xml".into(), sns: vec!["SN,1".into()], shift: "A".into(), shift_date: "2026-12-11".into(),
+            set: 8.0, max: 9.0, low: 7.0, count: 3, values: vec![8.0, 8.2, 7.9], ave: 8.03, more: Vec::new(), ok: true, xml: "a.xml".into(), sns: vec!["SN,1".into()], shift: "A".into(), shift_date: "2026-12-11".into(),
             jig: String::new(), drivers: 1,
         }
     }
@@ -296,15 +330,35 @@ mod tests {
 
     #[test]
     fn old_header_is_the_start_of_the_new_one() {
-        assert_eq!(HEADER, format!("{},Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3", OLD_HEADER));
+        assert!(HEADER.starts_with(&format!("{},Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3,", OLD_HEADER)));
+        assert_eq!(HEADER.split(',').count(), 24 + 2 * MORE_COLUMNS);
     }
 
     #[test]
     fn jig_and_screwdrivers_round_trip() {
         for (drivers, sns) in [(1, vec!["A"]), (2, vec!["A", "B,2"]), (3, vec!["A", "B", "C\"3"])] {
             let r = Record { jig: "JIG,7".into(), drivers, sns: sns.iter().map(|s| s.to_string()).collect(), ..rec() };
-            assert_eq!(split_csv(&row(&r)).len(), 24);
+            assert_eq!(split_csv(&row(&r)).len(), HEADER.split(',').count());
             assert_eq!(parse_row(&row(&r)).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn every_screwdriver_keeps_its_torque_and_readings() {
+        let c = |set: f64, v: &[f64]| Check::new(Torque { set, max: set + 1.0, low: set - 1.0 }, v);
+        let (b, d) = (c(12.0, &[12.0, 12.1, 12.2]), c(4.0, &[4.0, 3.9, 4.4]));
+        for more in [vec![b.clone()], vec![b.clone(), d.clone()]] {
+            let drivers = more.len() as u32 + 1;
+            let r = Record { drivers, sns: (0..drivers).map(|i| format!("S{}", i)).collect(), more: more.clone(), ..rec() };
+            let back = parse_row(&row(&r)).unwrap();
+            assert_eq!(back, r);
+            assert_eq!(back.check(0).unwrap().ave, 8.03);
+            assert_eq!((1..4).filter_map(|i| back.check(i)).collect::<Vec<_>>(), more);
+            // each value stands under its own name
+            let (names, cells) = (split_csv(HEADER), split_csv(&row(&r)));
+            let cell = |n: &str| cells[names.iter().position(|x| x == n).unwrap()].as_str();
+            assert_eq!((cell("Set_2"), cell("Low_2"), cell("3rd_Torque_2"), cell("4th_Torque_2"), cell("Average_Torque_2")), ("12.00", "11.00", "12.20", "", "12.10"));
+            assert_eq!(cell("Average_Torque_3"), if drivers == 3 { "4.10" } else { "" });
         }
     }
 

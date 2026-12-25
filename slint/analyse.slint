@@ -3,7 +3,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store } from "store.slint";
-import { Card, Btn, Tile, SearchPick, SearchList, HeadCell, BodyCell, RowLine, Chip } from "widgets.slint";
+import { Card, Btn, Tile, SearchPick, SearchList, HeadCell, BodyCell, RowLine, Chip, Segmented } from "widgets.slint";
 import { Chart } from "chart.slint";
 
 export component AnalysePage inherits Rectangle {
@@ -21,7 +21,7 @@ export component AnalysePage inherits Rectangle {
         HorizontalLayout {
             spacing: 0.6 * Theme.rem;
             pick := SearchPick {
-                width: 30 * Theme.rem;
+                width: (Store.a-drivers.length > 0 && !root.wide ? 21 : 30) * Theme.rem;
                 text <=> Store.a-text;
                 open: Store.a-open;
                 focused => {
@@ -34,6 +34,14 @@ export component AnalysePage inherits Rectangle {
                 accepted => {
                     Store.a-accept();
                     rest.focus();
+                }
+            }
+            if Store.a-drivers.length > 0: Segmented {
+                items: Store.a-drivers;
+                index: Store.a-driver;
+                tight: !root.wide;
+                picked(i) => {
+                    Store.a-pick-driver(i);
                 }
             }
             Text {

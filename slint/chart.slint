@@ -1,7 +1,7 @@
 // Charts drawn from paths and shapes that src/charts.rs computes in the element's own pixels.
 
 import { Theme } from "theme.slint";
-import { Store, ChartData } from "store.slint";
+import { Store, ChartData, TrendData } from "store.slint";
 
 // A path drawn in the chart's own pixels; the box may be a part of the chart.
 component Layer inherits Path {
@@ -136,7 +136,7 @@ export component Chart inherits Sized {
 
 // Live's chart: the limits stand still, the curve steps to the left when a cycle is added.
 export component LiveChart inherits Sized {
-    chart-id: "trend";
+    in property <TrendData> data;
     // counts up with each cycle added to what is shown; `behind` is how far the curve still has to go
     property <int> added: Store.trend-added;
     property <length> behind: 0px;
@@ -144,20 +144,20 @@ export component LiveChart inherits Sized {
     animate behind { duration: root.jump ? 0ms : Theme.d-count; easing: ease-out; }
     changed added => {
         root.jump = true;
-        root.behind = Store.trend-step;
+        root.behind = root.data.step;
         root.jump = false;
         root.behind = 0px;
     }
     Plot {
         w: root.width;
         h: root.height;
-        data: Store.ch-trend-base;
+        data: root.data.base;
     }
     // only the plot's width: what steps in does not cross the names of the limits
     Rectangle {
         x: 0;
         y: 0;
-        width: Store.trend-right;
+        width: root.data.right;
         height: root.height;
         clip: root.behind != 0px;
         Plot {
@@ -166,7 +166,7 @@ export component LiveChart inherits Sized {
             w: root.width;
             h: root.height;
             ring: 2px;
-            data: Store.ch-trend;
+            data: root.data.run;
         }
     }
 }

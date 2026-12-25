@@ -28,6 +28,8 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { SegItem } from "store.slint";
+export { SegItem }
 
 export component Enter inherits Rectangle {
     in property <length> from: 0.7 * Theme.rem;
@@ -739,11 +741,6 @@ export component Lock inherits Rectangle {
         border-radius: 2px;
         background: root.tint;
     }
-}
-
-export struct SegItem {
-    text: string,
-    locked: bool,
 }
 
 export component Segmented inherits Rectangle {

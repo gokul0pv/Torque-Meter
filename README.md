@@ -13,18 +13,19 @@ Author: Gokul PV.
   middle of a cycle, and are asked for again for every cycle.
   - *Live value*: the last value the meter sent, very large, with Low, Set and Hi on a bar under
     it. Every live line shows here, also those that are not counted.
-  - *Cycle*: each counted reading fills the next cell (1 to 5, as the program says), then the
-    average. **OK only when every reading and the average are inside Low … Hi**; one reading
-    outside makes the cycle NG and the reason names it. Undo last and Reset cycle; today's OK and
+  - *Cycle*: the screwdrivers are measured one after the other, each against **its own Low, Set and
+    Hi**. Each counted reading fills the next cell (1 to 5 for each screwdriver, as the program
+    says), then that screwdriver's average. **OK only when every reading and every average are
+    inside Low … Hi**; one outside makes the cycle NG and the reason names it. Undo last and Reset cycle; today's OK and
     NG and the shift.
-  - *Chart*: the average of the station's **last 30 cycles**, with the date and time under each
-    point. A 31st cycle pushes the oldest off the chart; nothing saved is deleted.
+  - *Chart*: the averages of the station's **last 30 cycles**, one chart for each screwdriver, with
+    the date and time under the points. A 31st cycle pushes the oldest off the chart; nothing saved is deleted.
     **Download CSV** saves the cycles on the chart.
   - OK writes the XML (NG too if Settings says so).
 - **Program** (engineer password): BU › Model › Station tree with search and tick boxes (tick a parent
   for all its children): delete, copy to another BU/Model, export to a file, import from a file.
-  A program holds the jig name, unit, set, hi and low torque, no. of count (1 to 5) and no. of
-  screwdriver (1 to 3). `Save and add another` and `Duplicate` keep the values for the next station;
+  A program holds the no. of screwdriver (1 to 3), jig name, unit, no. of count (1 to 5) and **a set,
+  hi and low torque for each screwdriver**. `Save and add another` and `Duplicate` keep the values for the next station;
   BU and Model suggest names already in use; a station name that already has a jig elsewhere fills it in.
 - **Torque Meter** (engineer): the Kilews KTM-150 itself, drawn as it looks. Click a key on it to see
   how that is set on the meter (the meter takes no commands; steps from its manual). RS-232 link
@@ -32,11 +33,12 @@ Author: Gokul PV.
   connect/disconnect), Match the meter (unit, readings that count, PP mode seen, name in the XML) and
   what the meter sent with what happened to it. The switch `Raw lines` shows every line, decoded and
   as bytes. Changes apply at once.
-- **Analyse** (engineer): every saved cycle of a program: Cp/Cpk, trend, every reading, histogram,
+- **Analyse** (engineer): every saved cycle of a program, one screwdriver at a time: Cp/Cpk, trend, every reading, histogram,
   table, CSV export.
 - **Settings** (engineer): data folder, XML folder, XML on/off and OK only, shift times or a shift and
   date set by hand, password, Animations on/off (off for a slow PC), and **Dummy XML**: type every
-  value by hand, jig, SNs, time and date included, and save an XML where you choose. Average, status
+  value by hand, each screwdriver's torques and readings, jig, SNs, time and date included, and save
+  an XML where you choose. Average, status
   and shift are worked out as you type and can be changed. `Save settings` and `Undo changes` work
   only when something changed.
 
@@ -69,14 +71,19 @@ The line carries no unit: set the meter's unit on the Torque Meter tab.
   `<LogEntry>`. CRLF, no declaration. Fields, in this order: BU, Model, Station, Jig_Name,
   No_of_Screwdriver, Screwdriver_SN, Screwdriver_SN_2, Screwdriver_SN_3, Torque_Unit, Set_Torque,
   Hi_Torque, Low_Torque, No_of_Count, Torque_1st … Torque_5th, Average_Torque, Status, Shift,
-  Shift_Date, Date_Time, Device. All are always there; an SN or a torque the station does not use is
+  Shift_Date, Date_Time, Device, then new in 1.3 for screwdriver 2: Set_Torque_2, Hi_Torque_2,
+  Low_Torque_2, Torque_1st_2 … Torque_5th_2, Average_Torque_2, the same with `_3` for screwdriver 3,
+  and Screwdriver_Status, Screwdriver_Status_2, Screwdriver_Status_3. The fields without a number are
+  screwdriver 1; Status is the whole cycle. All are always there; what the station does not use is
   empty. Settings: XML on/off, and OK only (off = NG cycles get an XML with Status NG).
 - CSV (history, Analyse and the last 30 cycles): one row for each cycle. Date_Time, BU, Model,
   Station, Unit, Set, Hi, Low, Count, 1st_Torque … 5th_Torque, Average_Torque, Status, XML,
   Screwdriver_SN, Shift, Shift_Date, then new in 1.2: Jig_Name, No_of_Screwdriver, Screwdriver_SN_2,
-  Screwdriver_SN_3.
+  Screwdriver_SN_3, then new in 1.3: Set_2, Hi_2, Low_2, 1st_Torque_2 … 5th_Torque_2,
+  Average_Torque_2 and the same with `_3`.
 - Files of older versions load as they are: a program or cycle without a jig has an empty one, and
-  one without a number of screwdrivers uses 1.
+  one without a number of screwdrivers uses 1. A program of 1.2 uses its one torque for every
+  screwdriver until others are typed.
 
 ## Build and test
 

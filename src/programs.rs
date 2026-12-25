@@ -1,5 +1,5 @@
 //! Programs: the fixed values an engineer enters for each BU / Model / Station
-//! (torque unit, set, hi and low torque, number of readings per cycle).
+//! (torque unit, set, hi and low torque of each screwdriver, number of readings for each).
 
 use std::path::{Path, PathBuf};
 
@@ -10,15 +10,41 @@ use crate::units::Unit;
 pub const MAX_COUNT: u32 = 5;
 pub const MAX_DRIVERS: u32 = 3;
 
+/// What one screwdriver is set to, and the limits its readings must lie between.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Torque {
+    pub set: f64,
+    pub max: f64,
+    pub low: f64,
+}
+
+impl Torque {
+    fn to_json(self) -> Value {
+        json!({ "set": self.set, "max": self.max, "low": self.low })
+    }
+
+    fn from_json(v: &Value) -> Option<Torque> {
+        Some(Torque { set: number(v, "set")?, max: number(v, "max")?, low: number(v, "low")? })
+    }
+}
+
+fn number(v: &Value, k: &str) -> Option<f64> {
+    v.get(k).and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|t| t.trim().parse().ok())))
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Program {
     pub bu: String,
     pub model: String,
     pub station: String,
     pub unit: Unit,
+    /// the torque of screwdriver 1
     pub set: f64,
     pub max: f64,
     pub low: f64,
+    /// the torque of screwdrivers 2 and 3; one that is not here (a file of version 1.2) has that of the first
+    pub more: Vec<Torque>,
+    /// readings for each screwdriver
     pub count: u32,
     /// the jig used at this station (may be empty)
     pub jig: String,
@@ -43,17 +69,29 @@ impl Program {
         self.drivers.clamp(1, MAX_DRIVERS)
     }
 
+    /// The torque of the screwdriver at `i`, counted from 0.
+    pub fn torque(&self, i: usize) -> Torque {
+        let first = Torque { set: self.set, max: self.max, low: self.low };
+        i.checked_sub(1).and_then(|k| self.more.get(k)).copied().unwrap_or(first)
+    }
+
+    /// One torque for each screwdriver of the station.
+    pub fn torques(&self) -> Vec<Torque> {
+        (0..self.screwdrivers() as usize).map(|i| self.torque(i)).collect()
+    }
+
     fn to_json(&self) -> Value {
         json!({
             "bu": self.bu, "model": self.model, "station": self.station,
             "unit": self.unit.key(), "set": self.set, "max": self.max, "low": self.low, "count": self.count,
             "jig": self.jig, "drivers": self.drivers,
+            "more": self.more.iter().map(|t| t.to_json()).collect::<Vec<_>>(),
         })
     }
 
     fn from_json(v: &Value) -> Option<Program> {
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-        let n = |k: &str| v.get(k).and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|t| t.trim().parse().ok())));
+        let n = |k: &str| number(v, k);
         let p = Program {
             bu: s("bu"),
             model: s("model"),
@@ -63,6 +101,11 @@ impl Program {
             set: n("set")?,
             max: n("max")?,
             low: n("low")?,
+            // a torque that cannot be read is not quietly taken for another one: the program is left out
+            more: match v.get("more").and_then(|m| m.as_array()) {
+                Some(m) => m.iter().map(Torque::from_json).collect::<Option<_>>()?,
+                None => Vec::new(),
+            },
             count: n("count")? as u32,
             jig: s("jig"),
             drivers: n("drivers").map(|d| d as u32).unwrap_or(1),
@@ -91,16 +134,9 @@ pub fn validate(p: &Program, all: &[Program], editing: Option<usize>) -> Result<
     if p.jig.trim().chars().count() > 150 {
         return Err("Jig name is longer than 150 characters".into());
     }
-    for (name, v) in [("Set torque", p.set), ("Hi torque", p.max), ("Low torque", p.low)] {
-        if !v.is_finite() || v <= 0.0 {
-            return Err(format!("{} must be a number above 0", name));
-        }
-    }
-    if p.low >= p.max {
-        return Err("Low torque must be below Hi torque".into());
-    }
-    if p.set < p.low || p.set > p.max {
-        return Err("Set torque must be between Low and Hi torque".into());
+    let torques = p.torques();
+    for (i, t) in torques.iter().enumerate() {
+        check_torque(t).map_err(|e| if torques.len() > 1 { format!("Screwdriver {}: {}", i + 1, e) } else { e })?;
     }
     if p.count < 1 || p.count > MAX_COUNT {
         return Err(format!("No. of count must be 1 to {}", MAX_COUNT));
@@ -110,6 +146,21 @@ pub fn validate(p: &Program, all: &[Program], editing: Option<usize>) -> Result<
     }
     if all.iter().enumerate().any(|(i, o)| Some(i) != editing && o.same_key(p)) {
         return Err(format!("{} already exists", p.title()));
+    }
+    Ok(())
+}
+
+fn check_torque(t: &Torque) -> Result<(), String> {
+    for (name, v) in [("Set torque", t.set), ("Hi torque", t.max), ("Low torque", t.low)] {
+        if !v.is_finite() || v <= 0.0 {
+            return Err(format!("{} must be a number above 0", name));
+        }
+    }
+    if t.low >= t.max {
+        return Err("Low torque must be below Hi torque".into());
+    }
+    if t.set < t.low || t.set > t.max {
+        return Err("Set torque must be between Low and Hi torque".into());
     }
     Ok(())
 }
@@ -201,7 +252,7 @@ mod tests {
     use super::*;
 
     pub fn sample() -> Program {
-        Program { bu: "CISCO".into(), model: "M1".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 5, jig: String::new(), drivers: 1 }
+        Program { bu: "CISCO".into(), model: "M1".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, more: Vec::new(), count: 5, jig: String::new(), drivers: 1 }
     }
 
     #[test]
@@ -251,6 +302,30 @@ mod tests {
         assert_eq!(Program::from_json(&new).unwrap().drivers, 2);
         new["drivers"] = json!("two");
         assert_eq!(Program::from_json(&new).unwrap().drivers, 1);
+    }
+
+    #[test]
+    fn every_screwdriver_has_its_own_torque() {
+        let (a, b, c) = (Torque { set: 8.0, max: 9.0, low: 7.0 }, Torque { set: 12.0, max: 13.5, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 });
+        let p = Program { drivers: 3, more: vec![b, c], ..sample() };
+        assert_eq!(p.torques(), [a, b, c]);
+        assert!(validate(&p, &[], None).is_ok());
+        assert_eq!(Program::from_json(&p.to_json()).unwrap(), p);
+        // which screwdriver is wrong is said only where there are more than one
+        let bad = Torque { low: 14.0, ..b };
+        assert_eq!(validate(&Program { more: vec![bad, c], ..p.clone() }, &[], None).unwrap_err(), "Screwdriver 2: Low torque must be below Hi torque");
+        assert_eq!(validate(&Program { more: vec![b, Torque { set: f64::NAN, ..c }], ..p.clone() }, &[], None).unwrap_err(), "Screwdriver 3: Set torque must be a number above 0");
+        assert_eq!(validate(&Program { set: 0.0, ..sample() }, &[], None).unwrap_err(), "Set torque must be a number above 0");
+        // one that is not used is not looked at
+        assert!(validate(&Program { drivers: 1, more: vec![bad], ..p.clone() }, &[], None).is_ok());
+        // a file of version 1.2 has one torque for all
+        let mut old = p.to_json();
+        old.as_object_mut().unwrap().remove("more");
+        assert_eq!(Program::from_json(&old).unwrap().torques(), [a, a, a]);
+        // half a torque: the program is left out, not judged by another limit
+        let mut half = p.to_json();
+        half["more"][1]["low"] = json!("x");
+        assert!(Program::from_json(&half).is_none());
     }
 
     #[test]

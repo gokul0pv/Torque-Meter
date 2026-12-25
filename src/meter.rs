@@ -3,7 +3,7 @@
 //! no commands, so nothing is ever written to it. A demo meter produces the same lines without one.
 
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -29,6 +29,22 @@ pub enum Event {
     Line { wall: DateTime<Local>, at: Instant, text: String, bytes: Vec<u8> },
 }
 
+/// A torque in the meter's unit that the window changes while the demo meter runs.
+#[derive(Clone)]
+pub struct Centre(Arc<AtomicU64>);
+
+impl Centre {
+    pub fn new(v: f64) -> Centre {
+        Centre(Arc::new(AtomicU64::new(v.to_bits())))
+    }
+    pub fn set(&self, v: f64) {
+        self.0.store(v.to_bits(), Ordering::Relaxed);
+    }
+    pub fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone)]
 pub struct LinkConfig {
     pub port: String,
@@ -36,8 +52,8 @@ pub struct LinkConfig {
     /// USB serial number of the meter's FTDI chip, learnt the first time it opens
     pub serial: String,
     pub demo: bool,
-    /// where the demo meter's peaks sit (the selected program's set torque, in the meter's unit)
-    pub demo_centre: f64,
+    /// where the demo meter's peaks sit: the set torque of the screwdriver whose turn it is
+    pub demo_centre: Centre,
 }
 
 pub struct Link {
@@ -234,7 +250,7 @@ impl Rng {
 
 /// A pretend KTM-150 sending the real frame layout: a CW peak every ~3 s around `centre`, now and
 /// then a CCW (loosening) peak, a short MEM/OUTPUT dump and a C-mode burst (all must be ignored).
-fn demo(stop: Arc<AtomicBool>, tx: Sender<Event>, centre: f64) {
+fn demo(stop: Arc<AtomicBool>, tx: Sender<Event>, centre: Centre) {
     let _ = tx.send(Event::State { tone: Tone::Demo, text: "Demo meter · no hardware".into(), port: "DEMO".into(), serial: None });
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ Local::now().timestamp_millis() as u64);
     let send = |text: String| {
@@ -244,6 +260,7 @@ fn demo(stop: Arc<AtomicBool>, tx: Sender<Event>, centre: f64) {
     sleep_unless(&stop, Duration::from_millis(1200));
     while !stop.load(Ordering::SeqCst) {
         n += 1;
+        let centre = centre.get();
         if n % 11 == 0 {
             send(crate::frame::encode(None, -(centre * 0.6 + rng.gauss() * 0.3)));
         } else if n % 23 == 0 {

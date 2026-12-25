@@ -1,15 +1,36 @@
-//! One check cycle: the program's No. of count readings (1st..5th torque). OK only when EVERY
-//! reading and the average are inside Low..Hi; one reading outside makes the cycle NG.
+//! One check cycle: for every screwdriver, one after the other, the program's No. of count readings
+//! (1st..5th torque) against that screwdriver's own limits. A screwdriver is OK only when EVERY
+//! reading and the average are inside its Low..Hi; one that is not makes the cycle NG.
 
 use chrono::{DateTime, Local};
 
+use crate::programs::Torque;
 use crate::units::{convert, Unit};
 
+/// One screwdriver's part of a cycle.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Outcome {
+pub struct Check {
+    pub torque: Torque,
     pub values: Vec<f64>,
     /// average rounded to 2 decimals: the value shown, judged and written
     pub ave: f64,
+}
+
+impl Check {
+    pub fn new(torque: Torque, values: &[f64]) -> Check {
+        Check { torque, values: values.to_vec(), ave: mean2(values) }
+    }
+
+    pub fn ok(&self) -> bool {
+        let inside = |v: f64| judge(v, self.torque.low, self.torque.max);
+        inside(self.ave) && self.values.iter().all(|v| inside(*v))
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Outcome {
+    /// one for each screwdriver
+    pub checks: Vec<Check>,
     pub ok: bool,
     pub time: DateTime<Local>,
     /// shift and shift date (filled by the window from Settings)
@@ -17,10 +38,13 @@ pub struct Outcome {
     pub shift_date: String,
 }
 
-#[derive(Default, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct Cycle {
+    /// every reading in the order it came: `count` of the first screwdriver, then of the next
     pub values: Vec<f64>,
-    pub count: usize,
+    /// readings for each screwdriver
+    count: usize,
+    torques: Vec<Torque>,
     pub done: Option<Outcome>,
 }
 
@@ -52,23 +76,41 @@ pub fn judge(v: f64, low: f64, max: f64) -> bool {
 }
 
 impl Cycle {
-    pub fn new(count: usize) -> Cycle {
-        Cycle { values: Vec::new(), count: count.max(1), done: None }
+    /// `torques`: one for each screwdriver; none is a cycle that waits for a program.
+    pub fn new(count: usize, torques: Vec<Torque>) -> Cycle {
+        Cycle { values: Vec::new(), count: count.max(1), torques, done: None }
+    }
+
+    /// The screwdriver the next reading is for, counted from 0.
+    pub fn driver(&self) -> usize {
+        if self.done.is_some() { 0 } else { self.values.len() / self.count }
+    }
+
+    /// The readings of one screwdriver so far.
+    pub fn of(&self, driver: usize) -> &[f64] {
+        let end = |i: usize| (i * self.count).min(self.values.len());
+        &self.values[end(driver)..end(driver + 1)]
+    }
+
+    /// Its result once all its readings are in.
+    pub fn check(&self, driver: usize) -> Option<Check> {
+        let v = self.of(driver);
+        self.torques.get(driver).filter(|_| v.len() == self.count).map(|t| Check::new(*t, v))
     }
 
     /// Adds a reading. A reading after a finished cycle starts the next cycle.
-    pub fn push(&mut self, v: f64, low: f64, max: f64) -> Option<Outcome> {
+    pub fn push(&mut self, v: f64) -> Option<Outcome> {
         if self.done.is_some() {
             self.values.clear();
             self.done = None;
         }
         self.values.push(v);
-        if self.values.len() < self.count {
+        if self.values.len() < self.count * self.torques.len() {
             return None;
         }
-        let ave = mean2(&self.values);
-        let ok = judge(ave, low, max) && self.values.iter().all(|v| judge(*v, low, max));
-        let out = Outcome { values: self.values.clone(), ave, ok, time: Local::now(), shift: String::new(), shift_date: String::new() };
+        let checks: Vec<Check> = (0..self.torques.len()).filter_map(|i| self.check(i)).collect();
+        let ok = !checks.is_empty() && checks.iter().all(Check::ok);
+        let out = Outcome { checks, ok, time: Local::now(), shift: String::new(), shift_date: String::new() };
         self.done = Some(out.clone());
         Some(out)
     }
@@ -95,6 +137,8 @@ impl Cycle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const T: Torque = Torque { set: 8.0, max: 9.0, low: 7.0 };
 
     #[test]
     fn another_unit() {
@@ -124,35 +168,60 @@ mod tests {
 
     #[test]
     fn five_readings_ok() {
-        let mut c = Cycle::new(5);
+        let mut c = Cycle::new(5, vec![T]);
         for v in [8.0, 8.2, 7.9, 8.1] {
-            assert!(c.push(v, 7.0, 9.0).is_none());
+            assert!(c.push(v).is_none());
         }
-        let o = c.push(8.3, 7.0, 9.0).unwrap();
-        assert_eq!(o.ave, 8.1);
+        let o = c.push(8.3).unwrap();
+        assert_eq!(o.checks[0].ave, 8.1);
         assert!(o.ok);
         // the next reading starts a new cycle
-        assert!(c.push(8.0, 7.0, 9.0).is_none());
+        assert!(c.push(8.0).is_none());
         assert_eq!(c.values, vec![8.0]);
     }
 
     #[test]
     fn average_outside_is_ng() {
-        let mut c = Cycle::new(3);
-        c.push(9.5, 7.0, 9.0);
-        c.push(9.4, 7.0, 9.0);
-        let o = c.push(9.6, 7.0, 9.0).unwrap();
+        let mut c = Cycle::new(3, vec![T]);
+        c.push(9.5);
+        c.push(9.4);
+        let o = c.push(9.6).unwrap();
         assert!(!o.ok);
         // one reading outside makes the cycle NG even when the average is inside
-        let mut c = Cycle::new(2);
-        c.push(9.6, 7.0, 9.0);
-        let o = c.push(7.2, 7.0, 9.0).unwrap();
-        assert!(judge(o.ave, 7.0, 9.0) && !o.ok);
-        let mut c = Cycle::new(5);
+        let mut c = Cycle::new(2, vec![T]);
+        c.push(9.6);
+        let o = c.push(7.2).unwrap();
+        assert!(judge(o.checks[0].ave, 7.0, 9.0) && !o.ok);
+        let mut c = Cycle::new(5, vec![T]);
         for v in [8.0, 8.0, 6.9, 8.0] {
-            c.push(v, 7.0, 9.0);
+            c.push(v);
         }
-        assert!(!c.push(8.0, 7.0, 9.0).unwrap().ok);
+        assert!(!c.push(8.0).unwrap().ok);
+    }
+
+    #[test]
+    fn each_screwdriver_is_judged_by_its_own_torque() {
+        let b = Torque { set: 12.0, max: 13.0, low: 11.0 };
+        let mut c = Cycle::new(2, vec![T, b]);
+        assert_eq!(c.driver(), 0);
+        c.push(8.0);
+        assert!(c.push(8.2).is_none(), "the second screwdriver is still to come");
+        assert_eq!((c.driver(), c.check(0).unwrap().ave, c.check(1)), (1, 8.1, None));
+        c.push(12.0);
+        assert_eq!((c.of(0), c.of(1)), (&[8.0, 8.2][..], &[12.0][..]));
+        // undo goes back into the screwdriver before
+        assert!(c.undo() && c.undo());
+        assert_eq!((c.driver(), c.of(0)), (0, &[8.0][..]));
+        c.push(8.2);
+        c.push(12.0);
+        let o = c.push(12.5).unwrap();
+        assert_eq!((o.ok, o.checks.len(), o.checks[1].ave, c.driver()), (true, 2, 12.25, 0));
+        // a value that is good for the first is not for the second
+        for v in [8.0, 8.0, 12.0] {
+            assert!(c.push(v).is_none());
+        }
+        let o = c.push(8.0).unwrap();
+        assert_eq!((o.ok, o.checks[0].ok(), o.checks[1].ok()), (false, true, false));
     }
 
     #[test]
@@ -161,14 +230,14 @@ mod tests {
         assert!(judge(7.0, 7.0, 9.0));
         assert!(judge(9.004, 7.0, 9.0)); // shown as 9.00
         assert!(!judge(9.006, 7.0, 9.0)); // shown as 9.01
-        let mut c = Cycle::new(2);
+        let mut c = Cycle::new(2, vec![T]);
         assert!(!c.undo());
-        c.push(8.0, 7.0, 9.0);
+        c.push(8.0);
         assert!(c.undo());
         assert!(c.values.is_empty());
-        c.push(8.0, 7.0, 9.0);
-        c.push(8.0, 7.0, 9.0);
+        c.push(8.0);
+        c.push(8.0);
         assert!(!c.undo()); // a finished cycle is kept
-        assert_eq!(Cycle::new(0).count, 1);
+        assert_eq!(Cycle::new(0, vec![T]).count, 1);
     }
 }

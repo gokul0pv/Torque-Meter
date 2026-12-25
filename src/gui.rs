@@ -16,12 +16,12 @@ use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMo
 
 use crate::charts::{self, Limits, Scene};
 use crate::config::{Direction, Settings};
-use crate::cycle::{in_unit, judge, mean2, round2, Cycle, Outcome};
+use crate::cycle::{in_unit, judge, mean2, round2, Check, Cycle, Outcome};
 use crate::frame;
 use crate::history::{self, Record};
 use crate::meter::{self, Event, Link, LinkConfig, PortInfo, Tone};
 use crate::prog_forms::{self, ProgForm};
-use crate::programs::{self, Program};
+use crate::programs::{self, Program, Torque};
 use crate::screens::{self, SettingsForm};
 use crate::shift;
 use crate::sn::{self, Entry, Problem};
@@ -164,6 +164,11 @@ pub struct State {
     /// `programs[sel]` before `resolve` runs, so the cycle is compared with this copy
     cycle_prog: Option<Program>,
     cycle: Cycle,
+    /// the readings on screen, one list for each screwdriver; kept so that only a cell that fills moves
+    lanes: Vec<Rc<VecModel<CellData>>>,
+    /// the screwdriver the value on the display belongs to. It stays when the cycle goes on to the
+    /// next one: that value must not be measured by the next one's limits
+    judged: usize,
     /// a finished cycle's result: the reason and its tone, and the small print under it. Before
     /// that the line is worked out from the cycle and the SN boxes (`headline`)
     status: (String, String),
@@ -171,6 +176,7 @@ pub struct State {
     lamp: String,
     // meter
     link: Option<Link>,
+    demo_centre: meter::Centre,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     link_tone: Tone,
@@ -199,6 +205,8 @@ pub struct State {
     a_open: bool,
     a_hits: Vec<String>,
     a_key: String,
+    /// the screwdriver Analyse shows, counted from 0
+    a_driver: usize,
     confirm: Option<Confirm>,
     last_facts: Instant,
     // the screwdrivers' SNs taken on Live, one for each screwdriver of the program ("": not yet);
@@ -262,8 +270,10 @@ impl State {
         if self.sn_need() == 1 { "the screwdriver SN".into() } else { format!("screwdriver SN {}", i + 1) }
     }
 
-    fn limits(&self) -> Option<Limits> {
-        self.program().map(|p| Limits { low: p.low, max: p.max, set: p.set })
+    /// The demo meter sends peaks around the torque of the screwdriver whose turn it is.
+    fn aim_demo(&self) {
+        let set = self.program().map(|p| convert(p.torque(self.cycle.driver()).set, p.unit, self.cfg.meter_unit));
+        self.demo_centre.set(set.unwrap_or(8.0));
     }
 
     fn toast(&mut self, text: impl AsRef<str>, tone: &str) {
@@ -293,13 +303,13 @@ impl State {
             self.show_link();
             return;
         }
-        let centre = self.program().map(|p| convert(p.set, p.unit, self.cfg.meter_unit)).unwrap_or(8.0);
+        self.aim_demo();
         let cfg = LinkConfig {
             port: self.cfg.port.clone(),
             auto_find: self.cfg.auto_port,
             serial: self.cfg.port_serial.clone(),
             demo: self.cfg.demo,
-            demo_centre: centre,
+            demo_centre: self.demo_centre.clone(),
         };
         self.link_tone = Tone::Wait;
         self.link_text = if self.cfg.demo { "Demo meter".into() } else { format!("Opening {}", self.cfg.port) };
@@ -461,6 +471,9 @@ impl State {
             self.commit(p.value, p.decimals);
         }
         self.pending = Some(Pending { at, value: f.value, decimals: f.decimals });
+        // the reading counted just now may have been the last one of its screwdriver
+        self.judged = self.cycle.driver();
+        self.show_judged();
     }
 
     fn log_raw(&mut self, wall: DateTime<Local>, kind: &str, tone: &str, text: &str, bytes: &[u8]) {
@@ -565,9 +578,10 @@ impl State {
         self.lcd_note("");
         self.show_sns();
         let v = in_unit(v, self.cfg.meter_unit, p.unit);
-        let out = self.cycle.push(v, p.low, p.max);
+        let t = p.torque(self.cycle.driver());
+        let out = self.cycle.push(v);
         self.note_read(shown_unit, "Counted", "c");
-        self.lamp = if judge(v, p.low, p.max) { "ok".into() } else { "ng".into() };
+        self.lamp = if judge(v, t.low, t.max) { "ok".into() } else { "ng".into() };
         match out {
             Some(o) => self.finish(&p, o),
             None => self.show_live(),
@@ -636,7 +650,7 @@ impl State {
         self.lamp = if o.ok { "ok".into() } else { "ng".into() };
         let mut xml_name = String::new();
         let tone = if o.ok { "ok" } else { "ng" };
-        let text = if o.ok { ok_text(o.values.len()) } else { ng_reason(p, &o) };
+        let text = if o.ok { ok_text(&o) } else { ng_reason(&o) };
         let mut detail = format!("Shift {}", o.shift);
         let write = self.cfg.xml_enabled && (o.ok || !self.cfg.xml_ok_only);
         let mut job = None;
@@ -657,6 +671,7 @@ impl State {
         } else {
             detail.push_str(" · no XML for an NG cycle");
         }
+        let first = o.checks[0].clone();
         let rec = Record {
             time: o.time,
             bu: p.bu.clone(),
@@ -667,8 +682,9 @@ impl State {
             max: p.max,
             low: p.low,
             count: p.count,
-            values: o.values.clone(),
-            ave: o.ave,
+            values: first.values,
+            ave: first.ave,
+            more: o.checks[1..].to_vec(),
             ok: o.ok,
             xml: xml_name,
             sns: self.sns.clone(),
@@ -1010,7 +1026,8 @@ impl State {
         if changed {
             let had = self.cycle.running();
             self.cycle_prog = new.clone();
-            self.cycle = Cycle::new(new.as_ref().map(|p| p.count as usize).unwrap_or(1));
+            self.cycle = Cycle::new(new.as_ref().map_or(1, |p| p.count as usize), new.as_ref().map(Program::torques).unwrap_or_default());
+            self.judged = 0;
             self.lamp.clear();
             // a reading still held back was made for the station before this one
             if let Some(held) = self.pending.take() {
@@ -1144,12 +1161,14 @@ impl State {
         let Some(p) = self.program() else {
             return ("Pick a station".into(), "wait", "Select BU, Model and Station".into(), String::new());
         };
-        let n = self.cycle.values.len();
         let boxes = self.sn_boxes();
-        if n == 0 {
-            let one = boxes.len() == 1;
+        let one = boxes.len() == 1;
+        if self.cycle.values.is_empty() {
             let scan = match sn::check(&boxes, self.sn_need()) {
-                Ok(_) => return (format!("0 of {}", p.count), "run", "Ready for the 1st reading".into(), String::new()),
+                Ok(_) => {
+                    let text = if one { "Ready for the 1st reading" } else { "Ready for screwdriver 1" };
+                    return (format!("0 of {}", p.count), "run", text.into(), String::new());
+                }
                 Err(Problem::Missing(_)) if one => "Scan the screwdriver SN".to_string(),
                 Err(Problem::Missing(_)) if boxes.iter().all(|b| sn::clean(b).is_empty()) => format!("Scan the {} screwdriver SNs", boxes.len()),
                 Err(Problem::Missing(i)) => format!("Now scan screwdriver SN {}", i + 1),
@@ -1159,13 +1178,24 @@ impl State {
             };
             return ("Scan".into(), "wait", scan, String::new());
         }
-        let left = self.cycle.count.saturating_sub(n);
-        (format!("{} of {}", n, p.count), "run", format!("{} more reading{} to go", left, if left == 1 { "" } else { "s" }), String::new())
+        let d = self.cycle.driver();
+        let n = self.cycle.of(d).len();
+        let left = (p.count as usize).saturating_sub(n);
+        let to_go = format!("{} more reading{} to go", left, if left == 1 { "" } else { "s" });
+        let text = match d.checked_sub(1).and_then(|before| self.cycle.check(before)) {
+            _ if one => to_go,
+            // the last one is just done: its result, and which one to take now
+            Some(c) if n == 0 => format!("Screwdriver {} is {}. Now screwdriver {}", d, if c.ok() { "OK" } else { "NG" }, d + 1),
+            _ => format!("Screwdriver {}: {}", d + 1, to_go),
+        };
+        (format!("{} of {}", n, p.count), "run", text, String::new())
     }
 
-    fn show_live(&self) {
+    fn show_live(&mut self) {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
+        self.show_lanes(&st);
+        self.aim_demo();
         let p = self.program();
         st.set_jig_set(p.is_some_and(|p| !p.jig.is_empty()));
         st.set_jig_text(ss(match p {
@@ -1173,33 +1203,6 @@ impl State {
             Some(_) => "not set",
             None => "—",
         }));
-        let n = self.cycle.values.len();
-        let cells: Vec<CellData> = (0..p.map_or(5, |p| p.count as usize))
-            .map(|i| {
-                let v = self.cycle.values.get(i).copied();
-                let side = v.zip(p).map_or("", |(v, p)| side(v, p));
-                CellData {
-                    title: ss(ORDINAL[i.min(4)]),
-                    value: ss(v.map(xmlout::num).unwrap_or_else(|| "–".into())),
-                    sub: ss(side),
-                    tone: ss(if v.is_none() { "" } else if side.is_empty() { "ok" } else { "ng" }),
-                    next: p.is_some() && self.cycle.done.is_none() && i == n,
-                }
-            })
-            .collect();
-        // changed in place: a cell that fills moves only when it stays the same cell
-        let now = st.get_cells();
-        if now.row_count() == cells.len() {
-            for (i, c) in cells.into_iter().enumerate() {
-                if now.row_data(i).as_ref() != Some(&c) {
-                    now.set_row_data(i, c);
-                }
-            }
-        } else {
-            st.set_cells(model(cells));
-        }
-        let ave = self.cycle.done.as_ref().map(|o| o.ave).or((n > 0).then(|| mean2(&self.cycle.values)));
-        st.set_average(ss(ave.map(xmlout::num).unwrap_or_else(|| "–".into())));
         let (stage, stage_tone, text, tone) = self.headline();
         st.set_stage(ss(stage));
         st.set_stage_tone(ss(stage_tone));
@@ -1207,14 +1210,69 @@ impl State {
         st.set_status_tone(ss(tone));
         self.show_note();
         st.set_can_undo(self.cycle.running());
-        st.set_can_reset(n > 0);
+        st.set_can_reset(!self.cycle.values.is_empty());
         st.set_lamp(ss(&self.lamp));
         self.show_judged();
         self.show_today();
     }
 
+    /// One lane for each screwdriver: its limits, its readings, its average and its own result.
+    fn show_lanes(&mut self, st: &Store) {
+        let p = self.program().cloned();
+        let (count, need) = (p.as_ref().map_or(5, |p| p.count as usize), self.sn_need());
+        let now = (p.is_some() && self.cycle.done.is_none()).then(|| self.cycle.driver());
+        let fits = self.lanes.len() == need && self.lanes.iter().all(|l| l.row_count() == count);
+        if !fits {
+            self.lanes = (0..need).map(|_| Rc::new(VecModel::from(vec![CellData::default(); count]))).collect();
+        }
+        let mut rows = Vec::new();
+        for (d, cells) in self.lanes.iter().enumerate() {
+            let t = p.as_ref().map(|p| p.torque(d));
+            let values = self.cycle.of(d);
+            for i in 0..count {
+                let v = values.get(i).copied();
+                let side = v.zip(t).map_or("", |(v, t)| side(v, &t));
+                let cell = CellData {
+                    title: ss(ORDINAL[i.min(4)]),
+                    value: ss(v.map(xmlout::num).unwrap_or_else(|| "–".into())),
+                    sub: ss(side),
+                    tone: ss(if v.is_none() { "" } else if side.is_empty() { "ok" } else { "ng" }),
+                    next: now == Some(d) && i == values.len(),
+                };
+                // changed in place: a cell that fills moves only when it stays the same cell
+                if cells.row_data(i).as_ref() != Some(&cell) {
+                    cells.set_row_data(i, cell);
+                }
+            }
+            rows.push(LaneData {
+                name: ss(format!("Screwdriver {}", d + 1)),
+                set: ss(t.map(|t| xmlout::num(t.set)).unwrap_or_default()),
+                limits: ss(t.map(|t| format!("{} to {}", xmlout::num(t.low), xmlout::num(t.max))).unwrap_or_default()),
+                cells: ModelRc::from(cells.clone()),
+                average: ss(if values.is_empty() { "–".into() } else { xmlout::num(mean2(values)) }),
+                tone: ss(match self.cycle.check(d) {
+                    Some(c) if c.ok() => "ok",
+                    Some(_) => "ng",
+                    None => "",
+                }),
+                now: now == Some(d),
+            });
+        }
+        let shown = st.get_lanes();
+        if fits && shown.row_count() == rows.len() {
+            for (i, r) in rows.into_iter().enumerate() {
+                if shown.row_data(i).as_ref() != Some(&r) {
+                    shown.set_row_data(i, r);
+                }
+            }
+        } else {
+            st.set_lanes(model(rows));
+        }
+    }
+
     /// The meter's value on the live display.
     fn show_value(&mut self, f: &frame::Frame) {
+        self.judged = self.cycle.driver();
         self.shown = Shown { text: format!("{:.*}", f.decimals as usize, f.value), value: f.value, record: f.record };
         if let Some(ui) = self.ui() {
             let st = ui.global::<Store>();
@@ -1238,21 +1296,24 @@ impl State {
         let p = self.program();
         st.set_bar_on(p.is_some());
         let Some(p) = p else {
+            st.set_live_of(ss(""));
             st.set_live_word(ss(""));
             st.set_live_tone(ss(""));
             st.set_live_other(ss(""));
             return;
         };
-        st.set_bar_low(ss(xmlout::num(p.low)));
-        st.set_bar_set(ss(xmlout::num(p.set)));
-        st.set_bar_hi(ss(xmlout::num(p.max)));
+        let l = p.torque(self.judged);
+        st.set_live_of(ss(if p.screwdrivers() > 1 { format!("Screwdriver {}", self.judged + 1) } else { String::new() }));
+        st.set_bar_low(ss(xmlout::num(l.low)));
+        st.set_bar_set(ss(xmlout::num(l.set)));
+        st.set_bar_hi(ss(xmlout::num(l.max)));
         // Low at a quarter of the bar, Hi at three quarters
-        let at = |v: f64| if p.max > p.low { (0.25 + 0.5 * (v - p.low) / (p.max - p.low)).clamp(0.0, 1.0) as f32 } else { 0.5 };
-        st.set_bar_set_at(at(p.set));
+        let at = |v: f64| if l.max > l.low { (0.25 + 0.5 * (v - l.low) / (l.max - l.low)).clamp(0.0, 1.0) as f32 } else { 0.5 };
+        st.set_bar_set_at(at(l.set));
         let v = if self.shown.record.is_some() || self.shown.text.is_empty() { None } else { self.cfg.direction.accept(self.shown.value) };
         let v = v.map(|v| in_unit(v, from, p.unit));
         st.set_live_at(v.map_or(0.0, at));
-        let (word, tone) = match v.map(|v| side(v, p)) {
+        let (word, tone) = match v.map(|v| side(v, &l)) {
             None => ("", ""),
             Some("above Hi") => ("Above Hi", "ng"),
             Some("below Low") => ("Below Low", "ng"),
@@ -1309,21 +1370,39 @@ impl State {
         }
         let p = self.program();
         let last = p.map(|p| history::last_of(&self.history, &p.title(), LIVE_CYCLES)).unwrap_or_default();
-        // an older cycle may be in another unit than the program has now
-        let aves: Vec<f64> = last.iter().map(|r| p.map_or(r.ave, |p| in_unit(r.ave, r.unit, p.unit))).collect();
-        let oks: Vec<bool> = last.iter().map(|r| r.ok).collect();
-        let times: Vec<DateTime<Local>> = last.iter().map(|r| r.time).collect();
         let newest = last.last().map(|r| (r.key(), r.time));
-        let (w, h) = self.size("trend");
         // the size chart.slint draws the labels in
         let font = ui.global::<Theme>().get_t_chart();
         let note = if p.is_some() { "No finished cycles yet" } else { "Pick a station to see its last cycles" };
         st.set_trend_title(ss(p.map(|p| format!("Last {} cycles of {}", LIVE_CYCLES, p.station)).unwrap_or_else(|| format!("Last {} cycles", LIVE_CYCLES))));
-        let sc = charts::live(w, h, font, &aves, &oks, &times, self.limits(), note);
-        st.set_trend_step(sc.step);
-        st.set_trend_right(sc.right);
-        st.set_ch_trend_base(to_chart(sc.base));
-        st.set_ch_trend(to_chart(sc.run));
+        let need = self.sn_need();
+        // one chart for each screwdriver: they have their own torque
+        let trends: Vec<TrendData> = (0..need)
+            .map(|d| {
+                let own: Vec<(&Record, Check)> = last.iter().filter_map(|r| r.check(d).map(|c| (*r, c))).collect();
+                // an older cycle may be in another unit than the program has now
+                let aves: Vec<f64> = own.iter().map(|(r, c)| p.map_or(c.ave, |p| in_unit(c.ave, r.unit, p.unit))).collect();
+                let oks: Vec<bool> = own.iter().map(|(r, c)| check_ok(r, c)).collect();
+                let times: Vec<DateTime<Local>> = own.iter().map(|(r, _)| r.time).collect();
+                let (w, h) = self.size(&format!("trend-{}", d));
+                let sc = charts::live(w, h, font, &aves, &oks, &times, p.map(|p| limits(p.torque(d))), note);
+                TrendData {
+                    title: ss(if need > 1 { format!("Screwdriver {}", d + 1) } else { String::new() }),
+                    step: sc.step,
+                    right: sc.right,
+                    base: to_chart(sc.base),
+                    run: to_chart(sc.run),
+                }
+            })
+            .collect();
+        let shown = st.get_trends();
+        if shown.row_count() == trends.len() {
+            for (i, t) in trends.into_iter().enumerate() {
+                shown.set_row_data(i, t);
+            }
+        } else {
+            st.set_trends(model(trends));
+        }
         st.set_trend_any(!last.is_empty());
         // one more cycle of the same station: the chart steps to the left
         if matches!((&self.trend_last, &newest), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1) {
@@ -1350,17 +1429,19 @@ impl State {
             return;
         }
         let recs = self.program_records(&self.a_key);
-        let lim = self
-            .programs
-            .iter()
-            .find(|p| p.title() == self.a_key)
-            .map(|p| Limits { low: p.low, max: p.max, set: p.set })
-            .or_else(|| recs.last().map(|r| Limits { low: r.low, max: r.max, set: r.set }));
-        let unit = self.programs.iter().find(|p| p.title() == self.a_key).map(|p| p.unit).or(recs.last().map(|r| r.unit));
-        let in_unit: Vec<(Vec<f64>, f64)> = recs.iter().map(|r| screens::in_unit(r, unit.unwrap_or(r.unit))).collect();
+        let prog = self.programs.iter().find(|p| p.title() == self.a_key);
+        // as many as the program has now, or its cycles had
+        let drivers = prog.map_or(1, |p| p.screwdrivers() as usize).max(recs.iter().map(|r| 1 + r.more.len()).max().unwrap_or(1));
+        let d = self.a_driver.min(drivers - 1);
+        st.set_a_drivers(model(if drivers > 1 { (1..=drivers).map(|i| SegItem { text: ss(format!("Screwdriver {}", i)), locked: false }).collect() } else { Vec::new() }));
+        st.set_a_driver(d as i32);
+        let recs: Vec<(&Record, Check)> = recs.into_iter().filter_map(|r| r.check(d).map(|c| (r, c))).collect();
+        let lim = prog.map(|p| p.torque(d)).or_else(|| recs.last().map(|(_, c)| c.torque)).map(limits);
+        let unit = prog.map(|p| p.unit).or(recs.last().map(|(r, _)| r.unit));
+        let in_unit: Vec<(Vec<f64>, f64)> = recs.iter().map(|(r, c)| screens::in_unit(c, r.unit, unit.unwrap_or(r.unit))).collect();
         let readings: Vec<f64> = in_unit.iter().flat_map(|(v, _)| v.iter().copied()).collect();
         let aves: Vec<f64> = in_unit.iter().map(|(_, ave)| *ave).collect();
-        let ok = recs.iter().filter(|r| r.ok).count();
+        let ok = recs.iter().filter(|(r, c)| check_ok(r, c)).count();
         let ng = recs.len() - ok;
         let s = charts::stats(&readings, lim);
         let sa = charts::stats(&aves, lim);
@@ -1394,7 +1475,7 @@ impl State {
             w,
             h,
             &aves[from..],
-            &recs[from..].iter().map(|r| r.ok).collect::<Vec<_>>(),
+            &recs[from..].iter().map(|(r, c)| check_ok(r, c)).collect::<Vec<_>>(),
             lim,
             "No cycles for this program yet",
         )));
@@ -1407,20 +1488,26 @@ impl State {
             .iter()
             .rev()
             .take(500)
-            .map(|r| HistRow {
+            .map(|(r, c)| HistRow {
                 time: ss(r.time.format("%Y-%m-%d %H:%M:%S").to_string()),
                 program: ss(r.key()),
-                values: model((0..5).map(|i| ss(r.values.get(i).map(|v| format!("{:.2}", v)).unwrap_or_default())).collect()),
-                ave: ss(format!("{:.2}", r.ave)),
+                values: model((0..5).map(|i| ss(c.values.get(i).map(|v| format!("{:.2}", v)).unwrap_or_default())).collect()),
+                ave: ss(format!("{:.2}", c.ave)),
                 unit: ss(r.unit.label()),
-                status: ss(if r.ok { "OK" } else { "NG" }),
-                ok: r.ok,
+                status: ss(if check_ok(r, c) { "OK" } else { "NG" }),
+                ok: check_ok(r, c),
                 xml: ss(&r.xml),
                 jig: ss(&r.jig),
-                sns: ss(r.sns.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ")),
+                // a row of version 1.2 does not say which one it was
+                sns: ss(if r.more.is_empty() { sn::join(&r.sns.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>()) } else { r.sns.get(d).cloned().unwrap_or_default() }),
             })
             .collect();
         st.set_history(model(rows));
+    }
+
+    fn a_pick_driver(&mut self, i: i32) {
+        self.a_driver = i.max(0) as usize;
+        self.show_analyse();
     }
 
     /// Opens (or narrows) the list under the station search.
@@ -1517,7 +1604,7 @@ impl State {
                 open: bu_open,
                 kids: true,
                 current: false,
-                unit: ss(""), set: ss(""), hi: ss(""), low: ss(""), count: ss(""), jig: ss(""), drivers: ss(""),
+                unit: ss(""), lines: 1, set: ss(""), hi: ss(""), low: ss(""), count: ss(""), jig: ss(""), drivers: ss(""),
             });
             nodes.push(Node::Bu(bu.clone()));
             if !bu_open {
@@ -1535,7 +1622,7 @@ impl State {
                     open: m_open,
                     kids: true,
                     current: false,
-                    unit: ss(""), set: ss(""), hi: ss(""), low: ss(""), count: ss(""), jig: ss(""), drivers: ss(""),
+                    unit: ss(""), lines: 1, set: ss(""), hi: ss(""), low: ss(""), count: ss(""), jig: ss(""), drivers: ss(""),
                 });
                 nodes.push(Node::Model(bu.clone(), m.clone()));
                 if !m_open {
@@ -1543,6 +1630,9 @@ impl State {
                 }
                 for &i in &in_m {
                     let p = &self.programs[i];
+                    // a line for each screwdriver
+                    let torques = p.torques();
+                    let lines = |f: &dyn Fn(usize, &Torque) -> String| ss(torques.iter().enumerate().map(|(i, t)| f(i, t)).collect::<Vec<_>>().join("\n"));
                     rows.push(TreeRow {
                         level: 2,
                         label: ss(&p.station),
@@ -1552,12 +1642,13 @@ impl State {
                         kids: false,
                         current: current == i as i32,
                         unit: ss(p.unit.label()),
-                        set: ss(xmlout::num(p.set)),
-                        hi: ss(xmlout::num(p.max)),
-                        low: ss(xmlout::num(p.low)),
+                        lines: torques.len() as i32,
+                        set: lines(&|_, t| xmlout::num(t.set)),
+                        hi: lines(&|_, t| xmlout::num(t.max)),
+                        low: lines(&|_, t| xmlout::num(t.low)),
                         count: ss(p.count.to_string()),
                         jig: ss(&p.jig),
-                        drivers: ss(p.screwdrivers().to_string()),
+                        drivers: lines(&|i, _| (i + 1).to_string()),
                     });
                     nodes.push(Node::Station(i));
                 }
@@ -1813,9 +1904,12 @@ impl State {
             station: st.get_f_station().into(),
             jig: st.get_f_jig().into(),
             unit: st.get_f_unit(),
-            set: st.get_f_set().into(),
-            max: st.get_f_max().into(),
-            low: st.get_f_low().into(),
+            // a box the form does not show is not part of it
+            torques: [
+                [st.get_f_set(), st.get_f_max(), st.get_f_low()],
+                [st.get_f_set_2(), st.get_f_max_2(), st.get_f_low_2()],
+                [st.get_f_set_3(), st.get_f_max_3(), st.get_f_low_3()],
+            ].into_iter().take(st.get_f_drivers().max(0) as usize + 1).map(|t| t.map(String::from)).collect(),
             count: st.get_f_count(),
             drivers: st.get_f_drivers(),
         }
@@ -1831,9 +1925,16 @@ impl State {
         st.set_f_station(ss(&f.station));
         st.set_f_jig(ss(&f.jig));
         st.set_f_unit(f.unit);
-        st.set_f_set(ss(&f.set));
-        st.set_f_max(ss(&f.max));
-        st.set_f_low(ss(&f.low));
+        let text = |d: usize, k: usize| ss(f.torques.get(d).map(|t| t[k].as_str()).unwrap_or(""));
+        st.set_f_set(text(0, 0));
+        st.set_f_max(text(0, 1));
+        st.set_f_low(text(0, 2));
+        st.set_f_set_2(text(1, 0));
+        st.set_f_max_2(text(1, 1));
+        st.set_f_low_2(text(1, 2));
+        st.set_f_set_3(text(2, 0));
+        st.set_f_max_3(text(2, 1));
+        st.set_f_low_3(text(2, 2));
         st.set_f_count(f.count);
         st.set_f_drivers(f.drivers);
         self.prog_hits(-1);
@@ -1873,9 +1974,7 @@ impl State {
             station: p.station.clone(),
             jig: p.jig.clone(),
             unit: p.unit.index() as i32,
-            set: fmt_plain(p.set),
-            max: fmt_plain(p.max),
-            low: fmt_plain(p.low),
+            torques: p.torques().iter().map(|t| [t.set, t.max, t.low].map(fmt_plain)).collect(),
             count: p.count as i32 - 1,
             drivers: p.screwdrivers() as i32 - 1,
         };
@@ -1883,7 +1982,7 @@ impl State {
     }
 
     fn prog_new(&mut self) {
-        self.prog_fill(None, &ProgForm { unit: Unit::LbfIn.index() as i32, count: 4, ..Default::default() });
+        self.prog_fill(None, &ProgForm { unit: Unit::LbfIn.index() as i32, count: 4, torques: vec![Default::default()], ..Default::default() });
     }
 
     /// The New button: an empty form with the cursor in BU.
@@ -1951,15 +2050,20 @@ impl State {
         let st = ui.global::<Store>();
         self.prog_hits(-1);
         let f = self.prog_form();
-        let num = |s: &str| prog_forms::number(s).unwrap_or(f64::NAN);
+        let mut torques = f.torques.iter().map(|t| {
+            let [set, max, low] = t.each_ref().map(|s| prog_forms::number(s).unwrap_or(f64::NAN));
+            Torque { set, max, low }
+        });
+        let first = torques.next()?;
         let p = Program {
             bu: f.bu.trim().to_string(),
             model: f.model.trim().to_string(),
             station: f.station.trim().to_string(),
             unit: Unit::from_index(f.unit),
-            set: num(&f.set),
-            max: num(&f.max),
-            low: num(&f.low),
+            set: first.set,
+            max: first.max,
+            low: first.low,
+            more: torques.collect(),
             count: (f.count + 1).max(0) as u32,
             jig: f.jig.trim().to_string(),
             drivers: (f.drivers + 1).max(0) as u32,
@@ -2234,9 +2338,6 @@ impl State {
             st.set_x_model(ss(&p.model));
             st.set_x_station(ss(&p.station));
             st.set_x_unit(p.unit.index() as i32);
-            st.set_x_set(ss(xmlout::num(p.set)));
-            st.set_x_hi(ss(xmlout::num(p.max)));
-            st.set_x_low(ss(xmlout::num(p.low)));
             st.set_x_count(p.count as i32 - 1);
         }
         // another station's cycle never fills this one's form
@@ -2257,24 +2358,30 @@ impl State {
         if sns.iter().all(|s| s.is_empty()) {
             sns = last.as_ref().map(|r| r.sns.clone()).unwrap_or_default();
         }
-        let sn = |i: usize| ss(sns.get(i).filter(|_| i < drivers as usize).map(String::as_str).unwrap_or(""));
-        st.set_x_sn_1(sn(0));
-        st.set_x_sn_2(sn(1));
-        st.set_x_sn_3(sn(2));
-        // the readings of the cycle on screen, else of the station's last saved cycle
-        let values: Vec<f64> = match &self.cycle.done {
-            Some(o) => o.values.clone(),
-            None if !self.cycle.values.is_empty() => self.cycle.values.clone(),
-            None => last.map(|r| r.values).unwrap_or_default(),
-        };
-        let boxes = [St2::V1, St2::V2, St2::V3, St2::V4, St2::V5];
-        for (i, b) in boxes.iter().enumerate() {
-            b.set(&st, &values.get(i).map(|v| xmlout::num(*v)).unwrap_or_default());
-        }
+        let old = x_rows(&st);
+        let rows = (0..programs::MAX_DRIVERS as usize).map(|d| {
+            let saved = last.as_ref().and_then(|r| r.check(d));
+            // the torque of the Live program, else of the last saved cycle, else what stands there
+            let torque = self.program().map(|p| p.torque(d)).or(saved.as_ref().map(|c| c.torque));
+            // the readings of the cycle on screen, else of the station's last saved cycle
+            let values = if self.cycle.values.is_empty() { saved.map(|c| c.values).unwrap_or_default() } else { self.cycle.of(d).to_vec() };
+            let v = |i: usize| ss(values.get(i).filter(|_| d < drivers as usize).map(|v| xmlout::num(*v)).unwrap_or_default());
+            let t = |f: fn(&Torque) -> f64, was: &SharedString| torque.as_ref().map(|t| ss(xmlout::num(f(t)))).unwrap_or(was.clone());
+            DummyData {
+                sn: ss(sns.get(d).filter(|_| d < drivers as usize).map(String::as_str).unwrap_or("")),
+                set: t(|t| t.set, &old[d].set),
+                hi: t(|t| t.max, &old[d].hi),
+                low: t(|t| t.low, &old[d].low),
+                v1: v(0), v2: v(1), v3: v(2), v4: v(3), v5: v(4),
+                ave: ss(""),
+                hand: false,
+            }
+        }).collect();
+        st.set_x_rows(model(rows));
         st.set_x_date(ss(now.format("%Y-%m-%d").to_string()));
         st.set_x_time(ss(now.format("%H:%M:%S").to_string()));
         st.set_x_device(ss(&self.cfg.device));
-        for hand in [Store::set_x_hand_ave, Store::set_x_hand_status, Store::set_x_hand_shift, Store::set_x_hand_sdate] {
+        for hand in [Store::set_x_hand_status, Store::set_x_hand_shift, Store::set_x_hand_sdate] {
             hand(&st, false);
         }
         self.prog_memo.dummy_filled = true;
@@ -2291,17 +2398,21 @@ impl State {
         let Some(ui) = self.ui() else { return };
         let st = ui.global::<Store>();
         let count = (st.get_x_count() + 1).clamp(1, 5) as usize;
-        let values = [st.get_x_v1(), st.get_x_v2(), st.get_x_v3(), st.get_x_v4(), st.get_x_v5()].map(String::from);
-        let ave = st.get_x_ave();
-        let out = prog_forms::dummy(&prog_forms::DummyIn {
-            values: &values[..count],
-            low: &st.get_x_low(),
-            hi: &st.get_x_hi(),
-            ave_by_hand: st.get_x_hand_ave().then_some(ave.as_str()),
-            when: parse_when(&st.get_x_date(), &st.get_x_time()),
-            rule: &self.cfg.shift,
-        });
-        if !st.get_x_hand_ave() { st.set_x_ave(ss(out.ave)); }
+        let used = (st.get_x_drivers() + 1).clamp(1, programs::MAX_DRIVERS as i32) as usize;
+        let shown = x_rows(&st);
+        let rows: Vec<prog_forms::DummyRow> = shown[..used].iter().map(|r| prog_forms::DummyRow {
+            values: x_values(r)[..count].to_vec(),
+            low: r.low.to_string(),
+            hi: r.hi.to_string(),
+            ave_by_hand: r.hand.then(|| r.ave.to_string()),
+        }).collect();
+        let out = prog_forms::dummy(&prog_forms::DummyIn { rows: &rows, when: parse_when(&st.get_x_date(), &st.get_x_time()), rule: &self.cfg.shift });
+        let boxes = st.get_x_rows();
+        for (d, ave) in out.aves.iter().enumerate() {
+            if !shown[d].hand && shown[d].ave != ave.as_str() {
+                boxes.set_row_data(d, DummyData { ave: ss(ave), ..shown[d].clone() });
+            }
+        }
         if !st.get_x_hand_status() { st.set_x_status(ss(out.status)); }
         if !st.get_x_hand_shift() { st.set_x_shift(ss(out.shift)); }
         if !st.get_x_hand_sdate() { st.set_x_sdate(ss(out.shift_date)); }
@@ -2328,21 +2439,27 @@ impl State {
             return;
         };
         let count = (st.get_x_count() + 1).clamp(1, 5) as u32;
-        let typed = [st.get_x_v1(), st.get_x_v2(), st.get_x_v3(), st.get_x_v4(), st.get_x_v5()];
-        let mut values = Vec::new();
-        for (i, v) in typed.iter().take(count as usize).enumerate() {
-            match num(v.clone()) {
-                Some(x) => values.push(round2(x)),
-                None => {
-                    self.x_note(&format!("Reading {} is not a number (No. of count is {})", i + 1, count), "ng");
-                    return;
+        let drivers = (st.get_x_drivers() + 1).clamp(1, programs::MAX_DRIVERS as i32) as usize;
+        let shown = x_rows(&st);
+        let mut checks = Vec::new();
+        for (d, r) in shown[..drivers].iter().enumerate() {
+            let of = if drivers > 1 { format!("Screwdriver {}: ", d + 1) } else { String::new() };
+            let mut values = Vec::new();
+            for (i, v) in x_values(r).iter().take(count as usize).enumerate() {
+                match prog_forms::number(v) {
+                    Some(x) => values.push(round2(x)),
+                    None => {
+                        self.x_note(&format!("{}reading {} is not a number (No. of count is {})", of, i + 1, count), "ng");
+                        return;
+                    }
                 }
             }
+            let (Some(set), Some(max), Some(low), Some(ave)) = (num(r.set.clone()), num(r.hi.clone()), num(r.low.clone()), num(r.ave.clone())) else {
+                self.x_note(&format!("{}Set, Hi, Low and Average must be numbers", of), "ng");
+                return;
+            };
+            checks.push(Check { torque: Torque { set, max, low }, values, ave: round2(ave) });
         }
-        let (Some(set), Some(hi), Some(low), Some(ave)) = (num(st.get_x_set()), num(st.get_x_hi()), num(st.get_x_low()), num(st.get_x_ave())) else {
-            self.x_note("Set, Hi, Low and Average must be numbers", "ng");
-            return;
-        };
         let status = st.get_x_status().trim().to_ascii_uppercase();
         if status != "OK" && status != "NG" {
             self.x_note("Status must be OK or NG", "ng");
@@ -2353,23 +2470,23 @@ impl State {
             model: st.get_x_model().trim().to_string(),
             station,
             unit: Unit::from_index(st.get_x_unit()),
-            set,
-            max: hi,
-            low,
+            set: checks[0].torque.set,
+            max: checks[0].torque.max,
+            low: checks[0].torque.low,
+            more: checks[1..].iter().map(|c| c.torque).collect(),
             count,
             jig: st.get_x_jig().trim().to_string(),
-            drivers: (st.get_x_drivers() + 1).clamp(1, programs::MAX_DRIVERS as i32) as u32,
+            drivers: drivers as u32,
         };
         let o = Outcome {
-            values,
-            ave: round2(ave),
+            checks,
             ok: status == "OK",
             time: when,
             shift: st.get_x_shift().trim().to_string(),
             shift_date: st.get_x_sdate().trim().to_string(),
         };
         // the boxes the number of screwdrivers does not show are left out by `fields`
-        let sns = [st.get_x_sn_1(), st.get_x_sn_2(), st.get_x_sn_3()].map(|s| sn::clean(&s));
+        let sns: Vec<String> = shown.iter().map(|r| sn::clean(&r.sn)).collect();
         let fields = xmlout::fields(&p, &o, st.get_x_device().trim(), &sns);
         let name = xmlout::station_file(&p);
         let mut dlg = rfd::FileDialog::new().set_title("Save the dummy XML").add_filter("XML", &["xml"]).set_file_name(&name);
@@ -2668,33 +2785,57 @@ fn link_short(tone: Tone, text: &str, port: &str) -> String {
 
 const ORDINAL: [&str; 5] = ["1st", "2nd", "3rd", "4th", "5th"];
 
+fn limits(t: Torque) -> Limits {
+    Limits { low: t.low, max: t.max, set: t.set }
+}
+
+/// One screwdriver's own result in a saved cycle. A row of version 1.2 has one result for all.
+fn check_ok(r: &Record, c: &Check) -> bool {
+    if r.more.is_empty() { r.ok } else { c.ok() }
+}
+
 /// Which limit a value is outside of ("": inside both).
-fn side(v: f64, p: &Program) -> &'static str {
-    if judge(v, p.low, p.max) {
+fn side(v: f64, t: &Torque) -> &'static str {
+    if judge(v, t.low, t.max) {
         ""
-    } else if v > p.max {
+    } else if v > t.max {
         "above Hi"
     } else {
         "below Low"
     }
 }
 
-fn ok_text(n: usize) -> String {
-    if n == 1 { "The reading is inside the limits".into() } else { format!("All {} readings are inside the limits", n) }
+fn ok_text(o: &Outcome) -> String {
+    match o.checks.as_slice() {
+        [c] if c.values.len() == 1 => "The reading is inside the limits".into(),
+        [c] => format!("All {} readings are inside the limits", c.values.len()),
+        all => format!("All {} screwdrivers are inside their limits", all.len()),
+    }
 }
 
 /// Why a cycle is NG, short enough to read at a glance (the red cells show each reading).
-fn ng_reason(p: &Program, o: &Outcome) -> String {
-    let limit = |side: &str| xmlout::num(if side == "above Hi" { p.max } else { p.low });
-    let bad: Vec<(usize, f64, &str)> = o.values.iter().enumerate().map(|(i, v)| (i, *v, side(*v, p))).filter(|b| !b.2.is_empty()).collect();
+pub(crate) fn ng_reason(o: &Outcome) -> String {
+    let bad: Vec<(usize, &Check)> = o.checks.iter().enumerate().filter(|(_, c)| !c.ok()).collect();
+    match bad.as_slice() {
+        [(_, c)] if o.checks.len() == 1 => check_reason(c),
+        [(i, c)] => format!("Screwdriver {}: {}", i + 1, check_reason(c)),
+        all if all.len() > 2 => format!("All {} screwdrivers are NG", all.len()),
+        all => format!("Screwdrivers {} are NG", all.iter().map(|(i, _)| (i + 1).to_string()).collect::<Vec<_>>().join(" and ")),
+    }
+}
+
+fn check_reason(c: &Check) -> String {
+    let t = &c.torque;
+    let limit = |side: &str| xmlout::num(if side == "above Hi" { t.max } else { t.low });
+    let bad: Vec<(usize, f64, &str)> = c.values.iter().enumerate().map(|(i, v)| (i, *v, side(*v, t))).filter(|b| !b.2.is_empty()).collect();
     match bad.as_slice() {
         [] => {
-            let s = side(o.ave, p);
-            format!("The average {} is {} {}", xmlout::num(o.ave), s, limit(s))
+            let s = side(c.ave, t);
+            format!("The average {} is {} {}", xmlout::num(c.ave), s, limit(s))
         }
         [(i, v, s)] => format!("{} reading {} is {} {}", ORDINAL[*i.min(&4)], xmlout::num(*v), s, limit(s)),
         [(i, v, s), (j, w, t)] => format!("{} {} {}, {} {} {}", ORDINAL[*i.min(&4)], xmlout::num(*v), s, ORDINAL[*j.min(&4)], xmlout::num(*w), t),
-        _ => format!("{} of {} readings are outside {} to {}", bad.len(), o.values.len(), xmlout::num(p.low), xmlout::num(p.max)),
+        _ => format!("{} of {} readings are outside {} to {}", bad.len(), c.values.len(), xmlout::num(t.low), xmlout::num(t.max)),
     }
 }
 
@@ -2705,26 +2846,15 @@ fn xml_lost_text(ok: bool, kept: bool) -> String {
     if kept { format!("{}, but the XML folder is not reachable", word) } else { format!("{}, but the XML was not saved", word) }
 }
 
-#[derive(Clone, Copy)]
-enum St2 {
-    V1,
-    V2,
-    V3,
-    V4,
-    V5,
+/// The Dummy XML boxes of every screwdriver, used or not.
+fn x_rows(st: &Store) -> Vec<DummyData> {
+    let mut rows: Vec<DummyData> = st.get_x_rows().iter().collect();
+    rows.resize(programs::MAX_DRIVERS as usize, DummyData::default());
+    rows
 }
 
-impl St2 {
-    fn set(self, st: &Store, v: &str) {
-        let v = ss(v);
-        match self {
-            St2::V1 => st.set_x_v1(v),
-            St2::V2 => st.set_x_v2(v),
-            St2::V3 => st.set_x_v3(v),
-            St2::V4 => st.set_x_v4(v),
-            St2::V5 => st.set_x_v5(v),
-        }
-    }
+fn x_values(r: &DummyData) -> [String; 5] {
+    [&r.v1, &r.v2, &r.v3, &r.v4, &r.v5].map(|v| v.to_string())
 }
 
 fn fmt_plain(v: f64) -> String {
@@ -2802,11 +2932,14 @@ fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
         unsaved: Vec::new(),
         sel: None,
         cycle_prog: None,
-        cycle: Cycle::new(1),
+        cycle: Cycle::new(1, Vec::new()),
+        lanes: Vec::new(),
+        judged: 0,
         status: (String::new(), String::new()),
         detail: String::new(),
         lamp: String::new(),
         link: None,
+        demo_centre: meter::Centre::new(8.0),
         tx,
         rx,
         link_tone: Tone::Wait,
@@ -2831,6 +2964,7 @@ fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
         a_open: false,
         a_hits: Vec::new(),
         a_key: String::new(),
+        a_driver: 0,
         confirm: None,
         last_facts: Instant::now(),
         sns: vec![String::new()],
@@ -2854,6 +2988,7 @@ fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
     let shared: Shared = Rc::new(RefCell::new(state));
     shared.borrow().xml_retry();
     let st = ui.global::<Store>();
+    st.set_x_rows(model(vec![DummyData::default(); programs::MAX_DRIVERS as usize]));
     st.set_version(ss(env!("CARGO_PKG_VERSION")));
     st.set_units(model(Unit::ALL.iter().map(|u| ss(u.label())).collect()));
     st.set_dirs(model(Direction::ALL.iter().map(|d| ss(d.label())).collect()));
@@ -2906,6 +3041,7 @@ fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
     on!(on_a_pick, |s, i| s.a_pick(i));
     on!(on_a_accept, |s| s.a_accept());
     on!(on_a_close, |s| s.a_close());
+    on!(on_a_pick_driver, |s, i| s.a_pick_driver(i));
     on!(on_export_csv, |s| s.export_csv());
     on!(on_export_last30, |s| s.export_last30());
     on!(on_open_data, |s| open_folder(&s.cfg.data()));

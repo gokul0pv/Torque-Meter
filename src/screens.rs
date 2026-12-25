@@ -2,7 +2,7 @@
 //! what the station search lists, whether a setting was changed, which list is on screen.
 
 use crate::config::Settings;
-use crate::history::Record;
+use crate::cycle::Check;
 use crate::programs;
 use crate::shift;
 use crate::units::{convert, Unit};
@@ -23,8 +23,8 @@ pub fn search(all: &[String], current: &str, typed: &str) -> Vec<String> {
 
 /// The readings and average of a cycle in the unit Analyse works in: a program whose unit was changed
 /// has older cycles in the old one, and limits, mean and Cpk need one unit. The table shows them as saved.
-pub fn in_unit(r: &Record, unit: Unit) -> (Vec<f64>, f64) {
-    (r.values.iter().map(|v| convert(*v, r.unit, unit)).collect(), convert(r.ave, r.unit, unit))
+pub fn in_unit(c: &Check, from: Unit, unit: Unit) -> (Vec<f64>, f64) {
+    (c.values.iter().map(|v| convert(*v, from, unit)).collect(), convert(c.ave, from, unit))
 }
 
 /// The Raw lines view is on screen: only then its list is filled.
@@ -116,9 +116,10 @@ mod tests {
     fn cycles_in_an_older_unit_are_converted() {
         let line = "2026-12-01 08:00:00,CISCO,M1,ST1,kgf.cm,10.00,11.00,9.00,2,10.00,10.40,,,,10.20,OK,a.xml,SN,A,2026-12-01";
         let r = crate::history::parse_row(line).unwrap();
-        let (v, ave) = in_unit(&r, Unit::LbfIn);
+        let c = r.check(0).unwrap();
+        let (v, ave) = in_unit(&c, r.unit, Unit::LbfIn);
         assert!((v[0] - 8.68).abs() < 0.01 && (v[1] - 9.03).abs() < 0.01 && (ave - 8.85).abs() < 0.01);
-        assert_eq!(in_unit(&r, Unit::KgfCm), (vec![10.0, 10.4], 10.2));
+        assert_eq!(in_unit(&c, r.unit, Unit::KgfCm), (vec![10.0, 10.4], 10.2));
     }
 
     #[test]

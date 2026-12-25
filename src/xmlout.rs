@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::cycle::Outcome;
-use crate::programs::Program;
+use crate::programs::{Program, MAX_DRIVERS};
 
 pub fn esc(v: &str) -> String {
     // XML 1.0 has no way to write these: one of them makes the whole file unreadable
@@ -40,18 +40,38 @@ pub fn fields(p: &Program, o: &Outcome, device: &str, sns: &[String]) -> Vec<(St
         ("Set_Torque".into(), num(p.set)),
         ("Hi_Torque".into(), num(p.max)),
         ("Low_Torque".into(), num(p.low)),
-        ("No_of_Count".into(), format!("{}/{}", o.values.len(), p.count)),
+        ("No_of_Count".into(), format!("{}/{}", o.checks.first().map_or(0, |c| c.values.len()), p.count)),
     ];
     const ORD: [&str; 5] = ["1st", "2nd", "3rd", "4th", "5th"];
-    for (i, name) in ORD.iter().enumerate() {
-        f.push((format!("Torque_{}", name), o.values.get(i).map(|v| num(*v)).unwrap_or_default()));
-    }
-    f.push(("Average_Torque".into(), num(o.ave)));
+    // the readings and average of the screwdriver at `d`; `tail`: "" for the first, then "_2", "_3"
+    let readings = |f: &mut Vec<(String, String)>, d: usize, tail: &str| {
+        let c = o.checks.get(d);
+        for (i, name) in ORD.iter().enumerate() {
+            f.push((format!("Torque_{}{}", name, tail), c.and_then(|c| c.values.get(i)).map(|v| num(*v)).unwrap_or_default()));
+        }
+        f.push((format!("Average_Torque{}", tail), c.map(|c| num(c.ave)).unwrap_or_default()));
+    };
+    readings(&mut f, 0, "");
     f.push(("Status".into(), if o.ok { "OK".into() } else { "NG".into() }));
     f.push(("Shift".into(), o.shift.clone()));
     f.push(("Shift_Date".into(), o.shift_date.clone()));
     f.push(("Date_Time".into(), o.time.format("%Y-%m-%d %H:%M:%S").to_string()));
     f.push(("Device".into(), device.into()));
+    // screwdrivers 2 and 3 come after everything version 1.2 wrote: a reader of those files finds
+    // each element where it was. Always there, empty where the station does not use them
+    for d in 1..MAX_DRIVERS as usize {
+        let tail = format!("_{}", d + 1);
+        let t = o.checks.get(d).map(|c| c.torque);
+        for (name, v) in [("Set_Torque", t.map(|t| t.set)), ("Hi_Torque", t.map(|t| t.max)), ("Low_Torque", t.map(|t| t.low))] {
+            f.push((format!("{}{}", name, tail), v.map(num).unwrap_or_default()));
+        }
+        readings(&mut f, d, &tail);
+    }
+    // Status is the whole cycle's, these are each screwdriver's own
+    for d in 0..MAX_DRIVERS as usize {
+        let word = o.checks.get(d).map(|c| if c.ok() { "OK" } else { "NG" }).unwrap_or("");
+        f.push((if d == 0 { "Screwdriver_Status".into() } else { format!("Screwdriver_Status_{}", d + 1) }, word.into()));
+    }
     f
 }
 
@@ -333,14 +353,16 @@ pub fn spawn_writer() -> (std::sync::mpsc::Sender<Msg>, std::sync::mpsc::Receive
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cycle::Check;
+    use crate::programs::Torque;
     use crate::units::Unit;
     use chrono::TimeZone;
 
     #[test]
     fn exact_bytes_and_append() {
-        let p = Program { bu: "CISCO".into(), model: "M-1".into(), station: "ST 2".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 3, jig: "JIG-07".into(), drivers: 1 };
+        let p = Program { bu: "CISCO".into(), model: "M-1".into(), station: "ST 2".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, more: Vec::new(), count: 3, jig: "JIG-07".into(), drivers: 1 };
         let time = chrono::Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
-        let o = Outcome { values: vec![8.0, 8.2, 7.9], ave: 8.03, ok: true, time, shift: "A".into(), shift_date: "2026-12-11".into() };
+        let o = Outcome { checks: vec![Check::new(p.torque(0), &[8.0, 8.2, 7.9])], ok: true, time, shift: "A".into(), shift_date: "2026-12-11".into() };
         let f = fields(&p, &o, "KTM-150", &["SN0001".to_string()]);
         let one = concat!(
             "<LogEntry>\r\n<BU>CISCO</BU>\r\n<Model>M-1</Model>\r\n<Station>ST 2</Station>\r\n<Jig_Name>JIG-07</Jig_Name>\r\n<No_of_Screwdriver>1</No_of_Screwdriver>\r\n",
@@ -350,7 +372,10 @@ mod tests {
             "<Torque_1st>8.00</Torque_1st>\r\n<Torque_2nd>8.20</Torque_2nd>\r\n<Torque_3rd>7.90</Torque_3rd>\r\n",
             "<Torque_4th></Torque_4th>\r\n<Torque_5th></Torque_5th>\r\n",
             "<Average_Torque>8.03</Average_Torque>\r\n<Status>OK</Status>\r\n<Shift>A</Shift>\r\n<Shift_Date>2026-12-11</Shift_Date>\r\n<Date_Time>2026-12-11 10:42:59</Date_Time>\r\n",
-            "<Device>KTM-150</Device>\r\n</LogEntry>");
+            "<Device>KTM-150</Device>\r\n",
+            "<Set_Torque_2></Set_Torque_2>\r\n<Hi_Torque_2></Hi_Torque_2>\r\n<Low_Torque_2></Low_Torque_2>\r\n<Torque_1st_2></Torque_1st_2>\r\n<Torque_2nd_2></Torque_2nd_2>\r\n<Torque_3rd_2></Torque_3rd_2>\r\n<Torque_4th_2></Torque_4th_2>\r\n<Torque_5th_2></Torque_5th_2>\r\n<Average_Torque_2></Average_Torque_2>\r\n",
+            "<Set_Torque_3></Set_Torque_3>\r\n<Hi_Torque_3></Hi_Torque_3>\r\n<Low_Torque_3></Low_Torque_3>\r\n<Torque_1st_3></Torque_1st_3>\r\n<Torque_2nd_3></Torque_2nd_3>\r\n<Torque_3rd_3></Torque_3rd_3>\r\n<Torque_4th_3></Torque_4th_3>\r\n<Torque_5th_3></Torque_5th_3>\r\n<Average_Torque_3></Average_Torque_3>\r\n",
+            "<Screwdriver_Status>OK</Screwdriver_Status>\r\n<Screwdriver_Status_2></Screwdriver_Status_2>\r\n<Screwdriver_Status_3></Screwdriver_Status_3>\r\n</LogEntry>");
         assert_eq!(document(&f), format!("<LogEntries>\r\n{}\r\n</LogEntries>", one));
         assert_eq!(station_file(&p), "ST 2.xml");
         let long = Program { station: "MARIPOSA_CPU_&_POWER_PVBA_SCREWING -07".into(), ..p.clone() };
@@ -381,16 +406,30 @@ mod tests {
     #[test]
     fn one_two_and_three_screwdrivers() {
         let time = chrono::Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
-        let o = Outcome { values: vec![8.0], ave: 8.0, ok: true, time, shift: "A".into(), shift_date: "2026-12-11".into() };
+        // the second screwdriver is outside its own limits, though inside those of the first
+        let torques = [Torque { set: 8.0, max: 9.0, low: 7.0 }, Torque { set: 12.0, max: 13.0, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 }];
+        let checks: Vec<Check> = torques.iter().zip([8.0, 8.5, 4.2]).map(|(t, v)| Check::new(*t, &[v])).collect();
         let sns: Vec<String> = vec!["A&1".into(), "B2".into(), "C3".into()];
         let tail = |a: &str, b: &str, c: &str, n: u32| format!(
             "<Station>ST1</Station>\r\n<Jig_Name>J&lt;1&gt;</Jig_Name>\r\n<No_of_Screwdriver>{n}</No_of_Screwdriver>\r\n<Screwdriver_SN>{a}</Screwdriver_SN>\r\n<Screwdriver_SN_2>{b}</Screwdriver_SN_2>\r\n<Screwdriver_SN_3>{c}</Screwdriver_SN_3>\r\n<Torque_Unit>");
         for (n, want) in [(1, tail("A&amp;1", "", "", 1)), (2, tail("A&amp;1", "B2", "", 2)), (3, tail("A&amp;1", "B2", "C3", 3))] {
-            let p = Program { bu: "B".into(), model: "M".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, count: 1, jig: "J<1>".into(), drivers: n };
+            let p = Program { bu: "B".into(), model: "M".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, more: torques[1..n as usize].to_vec(), count: 1, jig: "J<1>".into(), drivers: n };
+            let o = Outcome { checks: checks[..n as usize].to_vec(), ok: n == 1, time, shift: "A".into(), shift_date: "2026-12-11".into() };
             // as many SNs as screwdrivers, and more than that: only the station's own are written
             for given in [&sns[..n as usize], &sns[..]] {
                 let text = document(&fields(&p, &o, "KTM-150", given));
                 assert!(text.contains(&want), "{}", text);
+                let has = |tag: &str, v: &str, at: u32| assert!(text.contains(&format!("<{tag}>{}</{tag}>", if n >= at { v } else { "" })), "{} of {}: {}", tag, n, text);
+                has("Average_Torque", "8.00", 1);
+                has("Set_Torque_2", "12.00", 2);
+                has("Low_Torque_2", "11.00", 2);
+                has("Torque_1st_2", "8.50", 2);
+                has("Average_Torque_3", "4.20", 3);
+                has("Hi_Torque_3", "5.00", 3);
+                has("Status", if n == 1 { "OK" } else { "NG" }, 1);
+                has("Screwdriver_Status", "OK", 1);
+                has("Screwdriver_Status_2", "NG", 2);
+                has("Screwdriver_Status_3", "OK", 3);
             }
         }
     }

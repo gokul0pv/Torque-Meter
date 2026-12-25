@@ -6,6 +6,11 @@ export struct Fact {
     tone: string,
 }
 
+export struct SegItem {
+    text: string,
+    locked: bool,
+}
+
 // one reading of the cycle on Live
 export struct CellData {
     title: string,
@@ -16,6 +21,35 @@ export struct CellData {
     tone: string,
     // the next reading goes here
     next: bool,
+}
+
+// one screwdriver of the cycle on Live
+export struct LaneData {
+    name: string,
+    set: string,
+    // "7.00 to 9.00"
+    limits: string,
+    cells: [CellData],
+    average: string,
+    // "" while its readings are not all in, then ok or ng
+    tone: string,
+    // the next reading is for this one
+    now: bool,
+}
+
+// one screwdriver on Dummy XML; `hand`: the average was typed
+export struct DummyData {
+    sn: string,
+    set: string,
+    hi: string,
+    low: string,
+    v1: string,
+    v2: string,
+    v3: string,
+    v4: string,
+    v5: string,
+    ave: string,
+    hand: bool,
 }
 
 export struct Series {
@@ -70,6 +104,15 @@ export struct ChartData {
     note: string,
 }
 
+// the last cycles of one screwdriver, see LiveChart
+export struct TrendData {
+    title: string,
+    base: ChartData,
+    run: ChartData,
+    step: length,
+    right: length,
+}
+
 export struct ProgRow {
     bu: string,
     model: string,
@@ -92,6 +135,8 @@ export struct TreeRow {
     kids: bool,
     current: bool,
     unit: string,
+    // Set, Hi, Low and the screwdriver have a line for each screwdriver
+    lines: int,
     set: string,
     hi: string,
     low: string,
@@ -173,8 +218,7 @@ export global Store {
     in property <string> status-text;
     in property <string> status-tone;
     in property <string> status-detail;
-    in property <[CellData]> cells;
-    in property <string> average;
+    in property <[LaneData]> lanes;
     in property <string> today-ok;
     in property <string> today-ng;
     // XML files are off or do not get through ("": all is well)
@@ -196,6 +240,8 @@ export global Store {
     in property <string> lcd-mode: "PP";
     in property <string> lamp;
     in property <string> lcd-note;
+    // which screwdriver that value is measured as ("": the station has one)
+    in property <string> live-of;
     // that value against the program: "Inside limits", "Above Hi", "Below Low" ("": not judged), the
     // value in the program's unit when that is another one, and its place on the bar (0 to 1)
     in property <string> live-word;
@@ -211,10 +257,7 @@ export global Store {
 
     // the station's last cycles, see LiveChart
     in property <string> trend-title;
-    in property <ChartData> ch-trend-base;
-    in property <ChartData> ch-trend;
-    in property <length> trend-step;
-    in property <length> trend-right;
+    in property <[TrendData]> trends;
     in property <int> trend-added;
     // the station has cycles on the trend chart to download
     in property <bool> trend-any;
@@ -257,6 +300,13 @@ export global Store {
     in-out property <string> f-set;
     in-out property <string> f-max;
     in-out property <string> f-low;
+    // screwdrivers 2 and 3
+    in-out property <string> f-set-2;
+    in-out property <string> f-max-2;
+    in-out property <string> f-low-2;
+    in-out property <string> f-set-3;
+    in-out property <string> f-max-3;
+    in-out property <string> f-low-3;
     in-out property <int> f-unit;
     in-out property <int> f-count: 4;
     in-out property <string> f-jig;
@@ -291,6 +341,10 @@ export global Store {
     callback a-pick(int);
     callback a-accept();
     callback a-close();
+    // which screwdriver the page shows; no items for a station with one
+    in property <[SegItem]> a-drivers;
+    in property <int> a-driver;
+    callback a-pick-driver(int);
     in property <[Fact]> a-stats;
     in property <[HistRow]> history;
     in property <string> a-note;
@@ -381,20 +435,10 @@ export global Store {
     in-out property <string> x-jig;
     // 0 is one screwdriver
     in-out property <int> x-drivers: 0;
-    in-out property <string> x-sn-1;
-    in-out property <string> x-sn-2;
-    in-out property <string> x-sn-3;
     in-out property <int> x-unit;
-    in-out property <string> x-set;
-    in-out property <string> x-hi;
-    in-out property <string> x-low;
     in-out property <int> x-count: 4;
-    in-out property <string> x-v1;
-    in-out property <string> x-v2;
-    in-out property <string> x-v3;
-    in-out property <string> x-v4;
-    in-out property <string> x-v5;
-    in-out property <string> x-ave;
+    // always three, the page shows those in use
+    in-out property <[DummyData]> x-rows;
     in-out property <string> x-status;
     in-out property <string> x-shift;
     in-out property <string> x-sdate;
@@ -404,7 +448,6 @@ export global Store {
     in property <string> x-note;
     in property <string> x-note-tone;
     // these are worked out until typed in by hand
-    in-out property <bool> x-hand-ave;
     in-out property <bool> x-hand-status;
     in-out property <bool> x-hand-shift;
     in-out property <bool> x-hand-sdate;
