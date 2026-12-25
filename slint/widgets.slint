@@ -1,30 +1,36 @@
-// The building blocks of every screen. Names and properties stay as they are; labels are sentence case.
+// The building blocks of every screen; labels are sentence case.
 //
-//   Card        panel with a title: title, action, action-enabled, tall-head, action-clicked()
-//   Btn         button: text, kind (plain, primary, danger, quiet, quiet-danger), enabled, text-size, clicked()
-//   Input       text box: text, placeholder, password, enabled, tone ("", wait, ok, ng), right,
+//   Panel       the light grey ground of a group, rounded, no line
+//   Card        Panel with a title: title, action, action-enabled, tall-head, action-clicked()
+//   PageHead    the row over a page: title, sub; what goes at its right end is put in it
+//   Btn         button: text, kind (plain on white, white on a panel, primary, danger, quiet, quiet-danger),
+//               enabled, text-size, clicked()
+//   Input       text box: text, placeholder, password, enabled, tone ("", wait, ok, ng), right, bare (no box),
 //               accepted(text), edited(text), focus(), select-all(), has-focus
 //   Combo       drop-down: model, index, enabled, selected(index)
+//   Choice      2 to 5 choices side by side, for the keyboard too: items, index, picked(index), accepted()
 //   Toggle      switch: text, checked, enabled, toggled()
 //   Check       tick box: state (0 empty, 1 some, 2 all), toggled()
+//   (Input, Combo, Toggle and Check have a name: what a screen reader and the tests call them)
 //   Label       the small text over or beside a field
 //   Field       Label over Input: label, text, placeholder, password, accepted(), edited(text),
 //               focus-field() · XField the same, may get very narrow (side by side)
 //   Pick        Label over Combo: label, model, index, enabled, picked(index) · XCombo the same, may get very narrow
-//   SearchPick  text box with a search list: label ("" for none), text, open, enabled, typed(text),
+//   SearchPick  a name with what is picked under it, and a search list: label, text, open, enabled, typed(text),
 //               focused(), accepted(), focus-field(); fx, fy, fw, fh say where the list goes
 //   SearchList  that list, drawn over the page: items, note, below-x, below-y, below-h, field-w, picked(index), closed()
-//   Row         Label at the left, one control at the right: label, label-width, line (the rule under it)
-//   Segmented   choice of 2 to 6 with a sliding thumb: items ({text, locked}), index, tight, picked(index)
+//   Row         Label at the left, one control at the right: label, label-width
+//   DriverTabs  Segmented for the screwdrivers: items, index, tight, picked(index)
+//   Segmented   choice of 2 to 6 with a sliding thumb: items ({text}), index, tight, picked(index)
 //   Note        message in the colour of its tone ("", info, ok, wait, ng), no room when empty: text, tone
 //   Chip        short word in the colour of its tone: text, tone, solid
 //   Tile        name over a value: name, value, tone, value-size
 //   HeadCell, BodyCell   table text: text, right (numbers), tone, strong; the same horizontal-stretch in both
-//                        makes the columns line up · RowLine the rule under a table row
+//                        makes the columns line up · RowLine the white rule under a table row
 //   Enter       content that fades and slides in once when it appears: from (how far below it starts)
 //   Lock, Chevron        small drawings
 //
-// Sizes: Theme.t-small, t-body, t-title, t-value · durations: Theme.d-fast, d-move, d-pop, d-count.
+// Sizes: Theme.t-small, t-body, t-title, t-page · durations: Theme.d-fast, d-move, d-pop, d-count.
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
@@ -55,19 +61,18 @@ export component Btn inherits Rectangle {
     callback clicked;
     property <bool> hot: ta.has-hover && root.enabled;
     property <bool> solid: root.kind == "primary" || root.kind == "danger";
-    min-width: t.preferred-width + 2 * Theme.rem;
+    min-width: t.preferred-width + 2.6 * Theme.rem;
     height: Theme.control;
     horizontal-stretch: 0;
-    border-radius: Theme.r-md;
+    border-radius: self.height / 2;
     opacity: root.enabled ? 1 : 0.45;
     background: root.kind == "primary" ? (root.hot ? Theme.accent-hover : Theme.accent)
         : root.kind == "danger" ? (root.hot ? Theme.ng-hover : Theme.ng)
-        : root.kind == "quiet-danger" ? (root.hot ? Theme.ng-tint : Theme.ng-tint.with-alpha(0))
+        : root.kind == "quiet-danger" ? (root.hot ? Theme.ng-tint : Theme.surface)
         : root.kind == "quiet" ? (root.hot ? Theme.inner-hover : Theme.inner-hover.with-alpha(0))
-        : (root.hot ? Theme.inner : Theme.surface);
-    border-width: root.kind == "plain" ? 1px : 0px;
-    border-color: root.hot ? Theme.faint.with-alpha(0.55) : Theme.line;
-    animate background, border-color, opacity { duration: Theme.d-fast; }
+        : root.kind == "white" ? (root.hot ? Theme.accent-tint : Theme.surface)
+        : (root.hot ? Theme.number : Theme.inner-hover);
+    animate background, opacity { duration: Theme.d-fast; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -81,7 +86,7 @@ export component Btn inherits Rectangle {
         height: root.height;
         y: ta.pressed ? 1px : 0px;
         text: root.text;
-        color: root.solid ? #ffffff : root.kind == "quiet-danger" ? Theme.ng-ink : root.kind == "quiet" ? Theme.subtle : Theme.ink;
+        color: root.solid ? #ffffff : root.kind == "quiet-danger" ? Theme.ng-ink : Theme.ink;
         opacity: ta.pressed ? 0.75 : 1;
         font-weight: 600;
         font-size: root.text-size;
@@ -98,39 +103,67 @@ export component Btn inherits Rectangle {
     }
 }
 
-export component Card inherits Rectangle {
+export component Panel inherits Rectangle {
+    background: Theme.panel;
+    border-radius: Theme.r-lg;
+}
+
+export component PageHead inherits HorizontalLayout {
     in property <string> title;
-    // the colour of the look before this one, not drawn any more
-    in property <color> hue;
+    in property <string> sub;
+    height: 4.2 * Theme.rem;
+    padding-top: (self.height - Theme.control) / 2;
+    padding-bottom: self.padding-top;
+    spacing: 0.7 * Theme.rem;
+    Text {
+        text: root.title;
+        font-size: Theme.t-page;
+        font-weight: 700;
+        color: Theme.ink;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        text: root.sub;
+        font-size: Theme.t-body;
+        color: Theme.faint;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    @children
+}
+
+export component Card inherits Panel {
+    in property <string> title;
     // a button at the right end of the title row; a card beside one with a button sets `tall-head`
     // so that both title rows are as high
     in property <string> action;
     in property <bool> action-enabled: true;
     in property <bool> tall-head: root.action != "";
     callback action-clicked;
-    background: Theme.surface;
-    border-radius: Theme.r-lg;
-    border-width: 1px;
-    border-color: Theme.line-soft;
     VerticalLayout {
-        padding: 1.1 * Theme.rem;
-        padding-left: 1.3 * Theme.rem;
-        padding-right: 1.3 * Theme.rem;
-        spacing: 0.7 * Theme.rem;
+        padding: 0.8 * Theme.rem;
+        padding-left: 1.5 * Theme.rem;
+        padding-right: 1.5 * Theme.rem;
+        padding-bottom: 1.1 * Theme.rem;
+        spacing: 0.6 * Theme.rem;
         if root.title != "": HorizontalLayout {
             spacing: 0.5 * Theme.rem;
-            min-height: root.tall-head ? Theme.control : 0px;
+            height: root.tall-head ? Theme.control : 2.3 * Theme.rem;
             Text {
                 horizontal-stretch: 1;
                 text: root.title;
                 font-size: Theme.t-title;
-                font-weight: 600;
+                font-weight: 700;
                 color: Theme.ink;
                 vertical-alignment: center;
                 overflow: elide;
             }
             if root.action != "": Btn {
                 text: root.action;
+                kind: "white";
                 enabled: root.action-enabled;
                 clicked => {
                     root.action-clicked();
@@ -145,13 +178,10 @@ export component Tile inherits Rectangle {
     in property <string> name;
     in property <string> value;
     in property <string> tone;
-    // not drawn any more
-    in property <color> hue;
-    in property <length> value-size: 1.35 * Theme.rem;
-    min-width: 5.5 * Theme.rem;
+    in property <length> value-size: 1.75 * Theme.rem;
+    min-width: 5 * Theme.rem;
     horizontal-stretch: 1;
     VerticalLayout {
-        spacing: 0.15 * Theme.rem;
         alignment: center;
         Text {
             text: root.name;
@@ -162,7 +192,7 @@ export component Tile inherits Rectangle {
         Text {
             text: root.value;
             font-size: root.value-size;
-            font-weight: 600;
+            font-weight: 700;
             color: root.tone == "" ? Theme.ink : Theme.tone(root.tone);
             overflow: elide;
         }
@@ -170,33 +200,37 @@ export component Tile inherits Rectangle {
 }
 
 export component Label inherits Text {
-    font-size: 0.95 * Theme.rem;
+    font-size: Theme.t-small;
     color: Theme.faint;
 }
 
-// The box round a text field or a drop-down: a quiet fill, a blue ring while it has the cursor.
+// The box round a text field or a drop-down: white on a panel, a blue ring while it has the cursor.
 component Box inherits Rectangle {
     in property <bool> focused;
     in property <bool> hot;
     in property <string> tone;
+    in property <color> ground: Theme.surface;
     height: Theme.control;
-    border-radius: Theme.r-md;
-    background: root.tone != "" ? Theme.tint(root.tone) : root.focused ? Theme.surface : root.hot ? Theme.inner-hover : Theme.inner;
-    border-width: root.focused ? 2px : 1px;
-    border-color: root.focused ? Theme.accent
-        : root.tone == "wait" ? Theme.wait.with-alpha(0.35)
-        : root.tone == "ok" ? Theme.ok.with-alpha(0.35)
-        : root.tone == "ng" ? Theme.ng.with-alpha(0.45) : Theme.line;
-    animate background, border-color { duration: Theme.d-move; }
+    border-radius: min(Theme.r-md, self.height / 2);
+    background: root.tone != "" ? Theme.tint(root.tone) : root.ground;
+    border-width: root.focused ? 2.5px : 1.5px;
+    border-color: root.focused ? Theme.accent : root.tone == "ng" ? Theme.ng : root.hot ? Theme.off.with-alpha(0.6) : Theme.off.with-alpha(0);
+    animate background, border-color { duration: Theme.d-fast; }
 }
 
 export component Input inherits Rectangle {
     in-out property <string> text <=> ti.text;
     in property <string> placeholder;
+    // what it is called, for a screen reader and the tests
+    in property <string> name;
     in property <bool> password;
     in property <bool> enabled: true;
     in property <string> tone;
     in property <bool> right;
+    // no box round it, and the text goes to the edge
+    in property <bool> bare;
+    in property <int> weight: 600;
+    in property <color> ground: Theme.surface;
     // room kept free at the right end, for a button drawn over it
     in property <length> spare: 0px;
     out property <bool> has-focus: ti.has-focus;
@@ -205,7 +239,7 @@ export component Input inherits Rectangle {
     public function select-all() {
         ti.select-all();
     }
-    property <length> side: 0.8 * Theme.rem;
+    property <length> side: root.bare ? 0px : 1.1 * Theme.rem;
     height: Theme.control;
     min-width: 3 * Theme.rem;
     preferred-width: 10 * Theme.rem;
@@ -213,15 +247,17 @@ export component Input inherits Rectangle {
     opacity: root.enabled ? 1 : 0.5;
     forward-focus: ti;
     accessible-role: text-input;
+    accessible-label: root.name != "" ? root.name : root.placeholder;
     accessible-value <=> root.text;
     accessible-placeholder-text: root.placeholder;
     accessible-enabled: root.enabled;
-    Box {
+    if !root.bare: Box {
         width: root.width;
         height: root.height;
         focused: root.has-focus;
         hot: hover.has-hover && root.enabled;
         tone: root.tone;
+        ground: root.ground;
     }
     hover := TouchArea {
         enabled: root.enabled;
@@ -239,7 +275,7 @@ export component Input inherits Rectangle {
         text: root.text == "" ? root.placeholder : root.text;
         color: root.text != "" ? (root.tone == "" ? Theme.ink : Theme.tone(root.tone)) : root.tone == "wait" ? Theme.wait : Theme.faint;
         font-size: Theme.t-body;
-        font-weight: root.text == "" && root.tone == "" ? 400 : 500;
+        font-weight: root.text == "" && root.tone == "" ? 500 : root.weight;
         horizontal-alignment: root.right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
         vertical-alignment: center;
         overflow: elide;
@@ -306,7 +342,7 @@ export component Input inherits Rectangle {
                 selection-background-color: Theme.accent.with-alpha(0.2);
                 selection-foreground-color: Theme.ink;
                 font-size: Theme.t-body;
-                font-weight: 500;
+                font-weight: root.weight;
                 horizontal-alignment: root.right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
                 vertical-alignment: center;
                 accessible-role: none;
@@ -330,17 +366,18 @@ export component Input inherits Rectangle {
 
 export component Chevron inherits Path {
     in property <bool> down: true;
-    in property <color> tint: Theme.faint;
-    width: 0.8 * Theme.rem;
-    height: 0.8 * Theme.rem;
+    in property <color> tint: Theme.ink;
+    width: 1.1 * Theme.rem;
+    height: 1.1 * Theme.rem;
     viewbox-width: 10;
     viewbox-height: 10;
-    commands: root.down ? "M 2 3.5 L 5 6.5 L 8 3.5" : "M 3.5 2 L 6.5 5 L 3.5 8";
+    commands: root.down ? "M 1.5 3.25 L 5 6.75 L 8.5 3.25" : "M 3.25 1.5 L 6.75 5 L 3.25 8.5";
     stroke: root.tint;
-    stroke-width: 1.6px;
+    stroke-width: 2px;
 }
 
 export component Combo inherits Rectangle {
+    in property <string> name;
     in property <[string]> model;
     in-out property <int> index;
     in property <bool> enabled: true;
@@ -371,6 +408,7 @@ export component Combo inherits Rectangle {
     opacity: root.enabled ? 1 : 0.5;
     forward-focus: fs;
     accessible-role: combobox;
+    accessible-label: root.name;
     accessible-enabled: root.enabled;
     accessible-value: shown.text;
     accessible-expandable: true;
@@ -384,19 +422,19 @@ export component Combo inherits Rectangle {
         hot: ta.has-hover && root.enabled;
     }
     shown := Text {
-        x: 0.8 * Theme.rem;
-        width: root.width - 2.6 * Theme.rem;
+        x: 1.1 * Theme.rem;
+        width: root.width - 3.1 * Theme.rem;
         height: root.height;
         text: root.index >= 0 && root.index < root.model.length ? root.model[root.index] : "";
         color: Theme.ink;
         font-size: Theme.t-body;
-        font-weight: 500;
+        font-weight: 600;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
     }
     Chevron {
-        x: root.width - 0.8 * Theme.rem - self.width;
+        x: root.width - 1 * Theme.rem - self.width;
         y: (root.height - self.height) / 2;
     }
     fs := FocusScope {
@@ -441,17 +479,20 @@ export component Combo inherits Rectangle {
             Rectangle {
                 background: Theme.surface;
                 border-radius: Theme.r-md;
-                border-width: 1px;
-                border-color: Theme.line;
+                border-width: 1.5px;
+                border-color: Theme.number;
                 ListView {
                     x: 0.4 * Theme.rem;
                     y: 0.4 * Theme.rem;
                     width: parent.width - 0.8 * Theme.rem;
                     height: parent.height - 0.8 * Theme.rem;
                     for item[i] in root.model: Rectangle {
+                        accessible-role: list-item;
+                        accessible-label: item;
+                        accessible-item-selected: i == root.index;
                         height: root.item-h;
                         border-radius: Theme.r-sm;
-                        background: i == root.index ? Theme.accent-tint : ita.has-hover ? Theme.inner : transparent;
+                        background: i == root.index ? Theme.accent-tint : ita.has-hover ? Theme.panel : transparent;
                         Text {
                             x: 0.6 * Theme.rem;
                             width: parent.width - 1.2 * Theme.rem;
@@ -459,7 +500,7 @@ export component Combo inherits Rectangle {
                             text: item;
                             color: i == root.index ? Theme.accent-ink : Theme.ink;
                             font-size: Theme.t-body;
-                            font-weight: i == root.index ? 600 : 400;
+                            font-weight: i == root.index ? 700 : 500;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -478,6 +519,7 @@ export component Combo inherits Rectangle {
 }
 
 export component Toggle inherits Rectangle {
+    in property <string> name;
     in property <string> text;
     in property <bool> enabled: true;
     in-out property <bool> checked;
@@ -488,12 +530,12 @@ export component Toggle inherits Rectangle {
             root.toggled();
         }
     }
-    min-height: max(1.6 * Theme.rem, t.preferred-height);
+    min-height: max(2.2 * Theme.rem, t.preferred-height);
     vertical-stretch: 0;
     opacity: root.enabled ? 1 : 0.5;
     forward-focus: fs;
     accessible-role: switch;
-    accessible-label: root.text;
+    accessible-label: root.name != "" ? root.name : root.text;
     accessible-checkable: true;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
@@ -505,15 +547,15 @@ export component Toggle inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 2.7 * Theme.rem;
-                height: 1.55 * Theme.rem;
+                width: 3.8 * Theme.rem;
+                height: 2.2 * Theme.rem;
                 border-radius: self.height / 2;
-                background: root.checked ? Theme.accent : ta.has-hover ? Theme.faint : #868d96;
+                background: root.checked ? Theme.accent : ta.has-hover ? Theme.faint : Theme.off;
                 animate background { duration: Theme.d-fast; }
                 border-width: fs.has-focus ? 2px : 0px;
-                border-color: Theme.accent-ink;
+                border-color: Theme.ink;
                 Rectangle {
-                    width: 1.1 * Theme.rem;
+                    width: 1.75 * Theme.rem;
                     height: self.width;
                     border-radius: self.width / 2;
                     y: (parent.height - self.height) / 2;
@@ -572,6 +614,7 @@ export component Field inherits VerticalLayout {
         overflow: elide;
     }
     f := Input {
+        name: root.label;
         text <=> root.text;
         placeholder: root.placeholder;
         password: root.password;
@@ -604,6 +647,7 @@ export component Pick inherits VerticalLayout {
         overflow: elide;
     }
     Combo {
+        name: root.label;
         model: root.model;
         index <=> root.index;
         enabled: root.enabled;
@@ -622,14 +666,13 @@ export component XCombo inherits Pick {
 
 export component Row inherits Rectangle {
     in property <string> label;
-    in property <length> label-width: 8.6 * Theme.rem;
-    in property <bool> line;
+    in property <length> label-width: 11.1 * Theme.rem;
     HorizontalLayout {
-        spacing: 0.5 * Theme.rem;
         Label {
             width: root.label-width;
             text: root.label;
             font-size: Theme.t-body;
+            color: Theme.ink;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -639,30 +682,25 @@ export component Row inherits Rectangle {
             @children
         }
     }
-    if root.line: Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.line-soft;
-    }
 }
 
 export component Note inherits Rectangle {
     in property <string> text;
     in property <string> tone;
     visible: root.text != "";
-    height: root.text == "" ? 0px : max(Theme.control, t.preferred-height + 0.9 * Theme.rem);
-    border-radius: Theme.r-md;
+    height: root.text == "" ? 0px : max(Theme.control, t.preferred-height + 0.7 * Theme.rem);
+    border-radius: min(Theme.r-md, self.height / 2);
     background: Theme.tint(root.tone);
     animate background { duration: Theme.d-fast; }
     t := Text {
-        x: 0.9 * Theme.rem;
-        width: root.width - 1.8 * Theme.rem;
+        x: 1.1 * Theme.rem;
+        width: root.width - 2.2 * Theme.rem;
         y: (root.height - self.height) / 2;
         text: root.text;
         wrap: word-wrap;
         color: Theme.tone(root.tone);
-        font-size: 0.95 * Theme.rem;
-        font-weight: 500;
+        font-size: Theme.t-small;
+        font-weight: 600;
     }
 }
 
@@ -670,17 +708,17 @@ export component Chip inherits Rectangle {
     in property <string> text;
     in property <string> tone;
     in property <bool> solid;
-    min-width: t.preferred-width + 1.2 * Theme.rem;
-    height: 1.7 * Theme.rem;
-    border-radius: Theme.r-sm;
-    background: !root.solid ? Theme.tint(root.tone) : root.tone == "ng" ? Theme.ng : root.tone == "" ? Theme.subtle : Theme.tone(root.tone);
+    min-width: t.preferred-width + 1.8 * Theme.rem;
+    height: 2.1 * Theme.rem;
+    border-radius: self.height / 2;
+    background: !root.solid ? Theme.tint(root.tone) : root.tone == "ng" ? Theme.ng : root.tone == "ok" ? Theme.ok : root.tone == "info" ? Theme.accent : root.tone == "" ? Theme.number : Theme.wait;
     t := Text {
         width: root.width;
         height: root.height;
         text: root.text;
-        color: root.solid ? #ffffff : Theme.tone(root.tone);
+        color: root.solid && root.tone != "" ? #ffffff : root.solid ? Theme.ink : Theme.tone(root.tone);
         font-size: Theme.t-small;
-        font-weight: 600;
+        font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -702,9 +740,9 @@ export component BodyCell inherits Text {
     in property <bool> right;
     in property <bool> strong;
     in property <string> tone;
-    font-size: 0.95 * Theme.rem;
-    font-weight: root.strong ? 600 : 400;
-    color: root.tone == "" ? Theme.ink : root.tone == "faint" ? Theme.faint : Theme.tone(root.tone);
+    font-size: 1.06 * Theme.rem;
+    font-weight: root.strong ? 700 : 500;
+    color: root.tone == "" ? Theme.ink : root.tone == "faint" ? Theme.faint : root.tone == "white" ? #ffffff : Theme.tone(root.tone);
     horizontal-alignment: root.right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
     vertical-alignment: center;
     overflow: elide;
@@ -714,9 +752,9 @@ export component BodyCell inherits Text {
 
 export component RowLine inherits Rectangle {
     Rectangle {
-        y: root.height - 1px;
-        height: 1px;
-        background: Theme.line-soft;
+        y: root.height - 2px;
+        height: 2px;
+        background: Theme.surface;
     }
 }
 
@@ -748,6 +786,8 @@ export component Segmented inherits Rectangle {
     in property <int> index;
     // less room beside the words (narrow windows)
     in property <bool> tight;
+    // said before each item's own words to whoever cannot see what stands beside them
+    in property <string> spoken;
     callback picked(int);
     // where the chosen item is: it tells its place itself, the thumb slides there
     property <length> thumb-x;
@@ -756,21 +796,22 @@ export component Segmented inherits Rectangle {
     property <bool> placed;
     height: Theme.control;
     horizontal-stretch: 0;
-    border-radius: Theme.r-md;
-    background: Theme.inner-hover;
+    border-radius: self.height / 2;
+    background: Theme.track;
     Rectangle {
         x: root.thumb-x;
-        y: 3px;
+        y: 4px;
         width: root.thumb-w;
-        height: root.height - 6px;
-        border-radius: 0.5 * Theme.rem;
+        height: root.height - 8px;
+        border-radius: self.height / 2;
         background: Theme.surface;
-        border-width: 1px;
-        border-color: Theme.line-soft;
+        drop-shadow-blur: 5px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: Theme.shade;
         animate x, width { duration: root.placed ? Theme.d-move : 0ms; easing: ease-in-out; }
     }
     HorizontalLayout {
-        padding: 3px;
+        padding: 4px;
         for item[i] in root.items: seg := Rectangle {
             property <bool> on: i == root.index;
             property <length> at: self.x;
@@ -786,21 +827,21 @@ export component Segmented inherits Rectangle {
             changed at => { self.tell(); }
             changed wide => { self.tell(); }
             init => { self.tell(); }
-            min-width: line.preferred-width + (root.tight ? 1.4 : 2.5) * Theme.rem;
+            min-width: line.preferred-width + (root.tight ? 1.4 : 2.3) * Theme.rem;
             accessible-role: tab;
-            accessible-label: item.text;
+            accessible-label: root.spoken + item.text;
+            accessible-item-selected: seg.on;
+            accessible-action-default => {
+                root.picked(i);
+            }
             line := HorizontalLayout {
                 spacing: 0.4 * Theme.rem;
                 alignment: center;
-                if item.locked: VerticalLayout {
-                    alignment: center;
-                    Lock { }
-                }
                 Text {
                     text: item.text;
-                    color: seg.on || ta.has-hover ? Theme.ink : Theme.subtle;
+                    color: seg.on ? Theme.accent-ink : ta.has-hover ? Theme.ink : Theme.subtle;
                     animate color { duration: Theme.d-fast; }
-                    font-weight: 500;
+                    font-weight: 600;
                     font-size: Theme.t-body;
                     vertical-alignment: center;
                     accessible-role: none;
@@ -816,31 +857,88 @@ export component Segmented inherits Rectangle {
     }
 }
 
-export component SearchPick inherits VerticalLayout {
+// One screwdriver of 2 to 4. Where there is no room for the word on each, it stands once before the numbers.
+export component DriverTabs inherits HorizontalLayout {
+    in property <[SegItem]> items;
+    in property <int> index;
+    in property <bool> tight;
+    callback picked(int);
+    in property <bool> short: root.tight && root.items.length > 2;
+    property <[SegItem]> three: [{ text: "1" }, { text: "2" }, { text: "3" }];
+    property <[SegItem]> four: [{ text: "1" }, { text: "2" }, { text: "3" }, { text: "4" }];
+    spacing: 0.7 * Theme.rem;
+    if root.short: Text {
+        text: "Screwdriver";
+        color: Theme.faint;
+        font-size: Theme.t-body;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    Segmented {
+        items: !root.short ? root.items : root.items.length == 3 ? root.three : root.four;
+        spoken: root.short ? "Screwdriver " : "";
+        index: root.index;
+        tight: root.tight && !root.short;
+        picked(i) => {
+            root.picked(i);
+        }
+    }
+}
+
+export component SearchPick inherits Rectangle {
     in property <string> label;
     in-out property <string> text;
     in property <bool> open;
     in property <bool> enabled: true;
-    out property <length> fx: field.absolute-position.x;
-    out property <length> fy: field.absolute-position.y;
-    out property <length> fw: field.width;
-    out property <length> fh: field.height;
+    out property <length> fx: root.absolute-position.x;
+    out property <length> fy: root.absolute-position.y;
+    out property <length> fw: root.width;
+    out property <length> fh: root.height;
     callback typed(string);
     callback focused();
     callback accepted();
     public function focus-field() {
         field.focus();
     }
-    spacing: 0.3 * Theme.rem;
-    alignment: start;
-    if root.label != "": Label {
+    function take() {
+        field.focus();
+        root.focused();
+    }
+    height: 3.6 * Theme.rem;
+    min-width: 6 * Theme.rem;
+    Box {
+        width: root.width;
+        height: root.height;
+        focused: field.has-focus;
+        hot: whole.has-hover && root.enabled;
+        ground: Theme.inner;
+    }
+    whole := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.take();
+        }
+    }
+    Label {
+        x: 1.2 * Theme.rem;
+        y: 0.42 * Theme.rem;
+        width: root.width - 3.4 * Theme.rem;
         text: root.label;
+        font-size: 0.95 * Theme.rem;
+        overflow: elide;
     }
     field := Input {
+        x: 1.2 * Theme.rem;
+        y: 1.55 * Theme.rem;
+        width: root.width - 3.4 * Theme.rem;
+        height: 1.7 * Theme.rem;
+        bare: true;
+        weight: 700;
         enabled: root.enabled;
         text <=> root.text;
+        name: root.label;
         placeholder: "Type to search";
-        spare: 1.1 * Theme.rem;
         edited(t) => {
             root.typed(t);
         }
@@ -853,20 +951,10 @@ export component SearchPick inherits VerticalLayout {
                 root.focused();
             }
         }
-        Chevron {
-            x: parent.width - 0.8 * Theme.rem - self.width;
-            y: (parent.height - self.height) / 2;
-        }
-        TouchArea {
-            x: parent.width - self.width;
-            width: 2.2 * Theme.rem;
-            enabled: root.enabled;
-            mouse-cursor: pointer;
-            clicked => {
-                field.focus();
-                root.focused();
-            }
-        }
+    }
+    Chevron {
+        x: root.width - 1 * Theme.rem - self.width;
+        y: (root.height - self.height) / 2;
     }
 }
 
@@ -904,17 +992,17 @@ export component SearchList inherits Rectangle {
         height: min(root.want, 20 * Theme.rem, root.height - root.top - 0.5 * Theme.rem);
         background: Theme.surface;
         border-radius: Theme.r-md;
-        border-width: 1px;
-        border-color: Theme.line;
-        drop-shadow-blur: 14px;
-        drop-shadow-color: #17191c2e;
-        drop-shadow-offset-y: 4px;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #1a2e6e40;
+        drop-shadow-offset-y: 5px;
         ListView {
             x: 0.4 * Theme.rem;
             y: 0.4 * Theme.rem;
             width: parent.width - 0.8 * Theme.rem;
             height: parent.height - 0.8 * Theme.rem;
             for item[i] in root.items: Rectangle {
+                accessible-role: list-item;
+                accessible-label: item;
                 height: root.item-h;
                 border-radius: Theme.r-sm;
                 background: ita.has-hover ? Theme.accent-tint : transparent;
@@ -951,13 +1039,21 @@ export component SearchList inherits Rectangle {
 
 // Tick box with three states: 0 empty, 1 some (dash), 2 all (tick).
 export component Check inherits Rectangle {
+    in property <string> name;
     in property <int> state;
     callback toggled();
+    accessible-role: checkbox;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.state == 2;
+    accessible-action-default => {
+        root.toggled();
+    }
     width: 1.3 * Theme.rem;
     height: 1.3 * Theme.rem;
-    border-radius: 0.35 * Theme.rem;
+    border-radius: 0.42 * Theme.rem;
     border-width: root.state == 0 ? 1.5px : 0px;
-    border-color: ta.has-hover ? Theme.subtle : #868d96;
+    border-color: ta.has-hover ? Theme.subtle : Theme.off;
     background: root.state == 0 ? Theme.surface : Theme.accent;
     animate background, border-color { duration: Theme.d-fast; }
     if root.state == 2: Path {
@@ -982,6 +1078,96 @@ export component Check inherits Rectangle {
         mouse-cursor: pointer;
         clicked => {
             root.toggled();
+        }
+    }
+}
+
+// A few choices side by side, one click each. With the cursor on it: arrow keys, or the first
+// character of a choice; Enter goes on.
+export component Choice inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> index;
+    callback picked(int);
+    callback accepted();
+    function pick(i: int) {
+        if i >= 0 && i < root.items.length {
+            root.index = i;
+            root.picked(i);
+        }
+    }
+    height: Theme.control;
+    horizontal-stretch: 1;
+    min-width: root.items.length * 1.9 * Theme.rem;
+    border-radius: self.height / 2;
+    background: Theme.track;
+    border-width: fs.has-focus ? 2.5px : 0px;
+    border-color: Theme.accent;
+    forward-focus: fs;
+    accessible-role: radio-group;
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.LeftArrow || e.text == Key.UpArrow {
+                root.pick(root.index - 1);
+                return accept;
+            }
+            if e.text == Key.RightArrow || e.text == Key.DownArrow {
+                root.pick(root.index + 1);
+                return accept;
+            }
+            if e.text == Key.Return {
+                root.accepted();
+                return accept;
+            }
+            if e.text.is-float() && e.text.to-float() >= 1 && e.text.to-float() <= root.items.length {
+                root.pick(e.text.to-float() - 1);
+                return accept;
+            }
+            reject
+        }
+    }
+    // the chosen one: slides
+    if root.index >= 0 && root.index < root.items.length: Rectangle {
+        x: 4px + root.index * (root.width - 8px) / root.items.length;
+        y: 4px;
+        width: (root.width - 8px) / root.items.length;
+        height: root.height - 8px;
+        border-radius: self.height / 2;
+        background: Theme.surface;
+        drop-shadow-blur: 5px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: Theme.shade;
+        animate x { duration: Theme.d-move; easing: ease-in-out; }
+    }
+    HorizontalLayout {
+        padding: 4px;
+        for item[i] in root.items: Rectangle {
+            property <bool> on: i == root.index;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            accessible-role: radio-button;
+            accessible-label: item;
+            accessible-checked: self.on;
+            accessible-action-default => {
+                root.pick(i);
+            }
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: item;
+                color: parent.on ? Theme.accent-ink : ta.has-hover ? Theme.ink : Theme.subtle;
+                font-size: Theme.t-body;
+                font-weight: parent.on ? 700 : 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    fs.focus();
+                    root.pick(i);
+                }
+            }
         }
     }
 }

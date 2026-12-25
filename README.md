@@ -3,28 +3,32 @@
 Check station for the Kilews KTM-150 digital torque meter (USB / FTDI virtual COM port, 19200 8N2).
 Author: Gokul PV.
 
+The menu is on top: Live, Program, Torque Meter, Analyse and Settings, with the state of the meter link
+and the engineer's sign in beside it. The window works from 1000 x 620 up to a full HD screen.
+
 ## What it does
 
 - **Live** (open to everyone): pick BU, Model and Station (type to search; the last station is
   remembered). The station's **jig name** shows, and one **SN box for each screwdriver** it uses,
-  1 to 3. Type or scan the SNs in any order, Enter is not needed. **A reading only counts once
+  1 to 4. Type or scan the SNs in any order, Enter is not needed. **A reading only counts once
   every box holds its own SN**: with one missing, or the same SN in two boxes, the reading is
   shown but not counted, and the box that needs a scan is named. The SNs cannot change in the
   middle of a cycle, and are asked for again for every cycle.
-  - *Live value*: the last value the meter sent, very large, with Low, Set and Hi on a bar under
-    it. Every live line shows here, also those that are not counted.
-  - *Cycle*: the screwdrivers are measured one after the other, each against **its own Low, Set and
+  - *The large block at the left* says what to do now, with the last value the meter sent, very large,
+    and Low, Set and Hi on a bar under it. It is blue while measuring, green for OK and red for NG.
+    Every live line shows here, also those that are not counted.
+  - *This cycle*: the screwdrivers are measured one after the other, each against **its own Low, Set and
     Hi**. Each counted reading fills the next cell (1 to 5 for each screwdriver, as the program
     says), then that screwdriver's average. **OK only when every reading and every average are
     inside Low … Hi**; one outside makes the cycle NG and the reason names it. Undo last and Reset cycle; today's OK and
     NG and the shift.
-  - *Chart*: the averages of the station's **last 30 cycles**, one chart for each screwdriver, with
-    the date and time under the points. A 31st cycle pushes the oldest off the chart; nothing saved is deleted.
+  - *Chart*: the averages of the station's **last 30 cycles**, one screwdriver at a time (it follows
+    the one just measured; a click shows another), with the time under every point and the days below. A 31st cycle pushes the oldest off the chart; nothing saved is deleted.
     **Download CSV** saves the cycles on the chart.
   - OK writes the XML (NG too if Settings says so).
 - **Program** (engineer password): BU › Model › Station tree with search and tick boxes (tick a parent
-  for all its children): delete, copy to another BU/Model, export to a file, import from a file.
-  A program holds the no. of screwdriver (1 to 3), jig name, unit, no. of count (1 to 5) and **a set,
+  for all its children): delete, copy to another BU/Model, export the ticked ones (or all, with none ticked) to a file, import from a file.
+  A program holds the no. of screwdriver (1 to 4), jig name, unit, no. of count (1 to 5) and **a set,
   hi and low torque for each screwdriver**. `Save and add another` and `Duplicate` keep the values for the next station;
   BU and Model suggest names already in use; a station name that already has a jig elsewhere fills it in.
 - **Torque Meter** (engineer): the Kilews KTM-150 itself, drawn as it looks. Click a key on it to see
@@ -73,14 +77,15 @@ The line carries no unit: set the meter's unit on the Torque Meter tab.
   Hi_Torque, Low_Torque, No_of_Count, Torque_1st … Torque_5th, Average_Torque, Status, Shift,
   Shift_Date, Date_Time, Device, then new in 1.3 for screwdriver 2: Set_Torque_2, Hi_Torque_2,
   Low_Torque_2, Torque_1st_2 … Torque_5th_2, Average_Torque_2, the same with `_3` for screwdriver 3,
-  and Screwdriver_Status, Screwdriver_Status_2, Screwdriver_Status_3. The fields without a number are
+  and Screwdriver_Status, Screwdriver_Status_2, Screwdriver_Status_3, then new in 1.4 for screwdriver 4:
+  Screwdriver_SN_4, Set_Torque_4 … Average_Torque_4, Screwdriver_Status_4. The fields without a number are
   screwdriver 1; Status is the whole cycle. All are always there; what the station does not use is
   empty. Settings: XML on/off, and OK only (off = NG cycles get an XML with Status NG).
 - CSV (history, Analyse and the last 30 cycles): one row for each cycle. Date_Time, BU, Model,
   Station, Unit, Set, Hi, Low, Count, 1st_Torque … 5th_Torque, Average_Torque, Status, XML,
   Screwdriver_SN, Shift, Shift_Date, then new in 1.2: Jig_Name, No_of_Screwdriver, Screwdriver_SN_2,
   Screwdriver_SN_3, then new in 1.3: Set_2, Hi_2, Low_2, 1st_Torque_2 … 5th_Torque_2,
-  Average_Torque_2 and the same with `_3`.
+  Average_Torque_2 and the same with `_3`, then new in 1.4: Screwdriver_SN_4 and the same with `_4`.
 - Files of older versions load as they are: a program or cycle without a jig has an empty one, and
   one without a number of screwdrivers uses 1. A program of 1.2 uses its one torque for every
   screwdriver until others are typed.
@@ -90,7 +95,9 @@ The line carries no unit: set the meter's unit on the Torque Meter tab.
 ```
 build.bat                 -> dist\SmartTorqueMeter.exe (Rust GNU toolchain + mingw-binutils)
 cargo test                -> parser (real captured bytes), cycle rules, shifts, exact XML bytes, files, XML re-send,
-                             and the real window without a screen: SN interlock, stations, last 30 cycles, programs
+                             the real window without a screen: SN interlock, stations, last 30 cycles, programs,
+                             and end to end (src/e2e_tests.rs): clicks and keys through every page, and that at
+                             three window sizes nothing leaves the window or lies on something else
 SmartTorqueMeter.exe --demo   demo meter, no hardware, for this launch only
 ```
 
@@ -105,4 +112,4 @@ Who commits and how: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Made with [Slint](https://slint.dev) (royalty-free desktop licence attribution). LCD digits:
 DSEG7 Classic by keshikan, SIL Open Font License 1.1 (`assets/DSEG-LICENSE.txt`).
-Text: Geist by Vercel, SIL Open Font License 1.1 (licence in `assets/`).
+Text: Figtree by Erik Kennedy, SIL Open Font License 1.1 (`assets/Figtree-LICENSE.txt`).

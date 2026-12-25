@@ -8,7 +8,7 @@ import "../assets/DSEG7Classic-Bold.ttf";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store } from "store.slint";
-import { Card, Btn, Combo, Input, Toggle, Chip, Segmented, RowLine, BodyCell, Enter } from "widgets.slint";
+import { Card, PageHead, Btn, Combo, Input, Toggle, Chip, Segmented, RowLine, BodyCell, Enter } from "widgets.slint";
 import { RawLines } from "raw.slint";
 
 // colours of the real meter's LCD (yellow-green backlight, dark segments)
@@ -173,14 +173,12 @@ export component MeterFace inherits Rectangle {
         height: guide.preferred-height;
         background: Theme.surface;
         border-radius: Theme.r-lg;
-        border-width: 1px;
-        border-color: Theme.line;
         drop-shadow-blur: 18px;
-        drop-shadow-color: #17191c40;
+        drop-shadow-color: #1a2e6e50;
         drop-shadow-offset-y: 6px;
         TouchArea { }
         guide := VerticalLayout {
-            padding: 1.1 * Theme.rem;
+            padding: 1.4 * Theme.rem;
             spacing: 0.45 * Theme.rem;
             HorizontalLayout {
                 spacing: 0.5 * Theme.rem;
@@ -188,7 +186,7 @@ export component MeterFace inherits Rectangle {
                     horizontal-stretch: 1;
                     text: Store.m-guide-title;
                     font-size: Theme.t-title;
-                    font-weight: 600;
+                    font-weight: 700;
                     color: Theme.ink;
                     vertical-alignment: center;
                 }
@@ -197,8 +195,14 @@ export component MeterFace inherits Rectangle {
                     height: 1.7 * Theme.rem;
                     border-radius: self.width / 2;
                     background: close.has-hover ? Theme.inner : transparent;
+                    accessible-role: button;
+                    accessible-label: "Close";
+                    accessible-action-default => {
+                        Store.m-show-key("");
+                    }
                     Text {
                         text: "×";
+                        accessible-role: none;
                         font-size: 1.2 * Theme.rem;
                         color: Theme.faint;
                     }
@@ -226,12 +230,12 @@ export component MeterFace inherits Rectangle {
     }
 }
 
-// one setting line in a card: name on the left, its control on the right, a hairline below
-component SetRow inherits RowLine {
+// one setting line in a card: name on the left, its control on the right
+component SetRow inherits Rectangle {
     in property <string> name;
     in property <string> how;
     in property <bool> tall;
-    height: (root.tall ? 2.95 : 2.3) * Theme.rem;
+    height: root.tall ? Theme.control + 0.5 * Theme.rem : 2.4 * Theme.rem;
     HorizontalLayout {
         spacing: 0.6 * Theme.rem;
         Text {
@@ -239,8 +243,8 @@ component SetRow inherits RowLine {
             min-width: 0px;
             preferred-width: 0px;
             text: root.name;
-            color: Theme.subtle;
-            font-size: 0.95 * Theme.rem;
+            color: Theme.ink;
+            font-size: 1.06 * Theme.rem;
             vertical-alignment: center;
             wrap: word-wrap;
             overflow: elide;
@@ -252,8 +256,8 @@ component SetRow inherits RowLine {
         if root.how != "": Text {
             text: "How";
             color: how-ta.has-hover ? Theme.accent-hover : Theme.accent-ink;
-            font-size: 0.95 * Theme.rem;
-            font-weight: 600;
+            font-size: 1.06 * Theme.rem;
+            font-weight: 700;
             vertical-alignment: center;
             accessible-role: button;
             accessible-label: "How to set: " + root.name;
@@ -273,16 +277,10 @@ component SetRow inherits RowLine {
 component Value inherits Text {
     in property <string> tone;
     color: root.tone == "" ? Theme.ink : Theme.tone(root.tone);
-    font-weight: 500;
-    font-size: 0.95 * Theme.rem;
+    font-weight: 700;
+    font-size: 1.06 * Theme.rem;
     vertical-alignment: center;
     horizontal-alignment: right;
-}
-
-component Section inherits Text {
-    font-size: Theme.t-title;
-    font-weight: 600;
-    color: Theme.ink;
 }
 
 component MeterView inherits Rectangle {
@@ -304,7 +302,7 @@ component MeterView inherits Rectangle {
                 }
             }
             Card {
-                title: "Readings from the meter";
+                title: "What the meter sent";
                 vertical-stretch: 1;
                 Rectangle {
                     vertical-stretch: 1;
@@ -323,7 +321,7 @@ component MeterView inherits Rectangle {
                         width: parent.width;
                         height: parent.height;
                         for r in Store.m-reads: RowLine {
-                            height: 2.4 * Theme.rem;
+                            height: 2.8 * Theme.rem;
                             HorizontalLayout {
                                 padding-right: 1 * Theme.rem;
                                 spacing: 0.8 * Theme.rem;
@@ -353,16 +351,15 @@ component MeterView inherits Rectangle {
                 spacing: Theme.gap;
                 Card {
                     vertical-stretch: 0;
+                    title: "Connection";
                     VerticalLayout {
-                        Section {
-                            text: "RS-232 link";
-                        }
                         SetRow {
                             tall: true;
                             name: "Port";
                             Combo {
                                 width: 17 * Theme.rem;
                                 model: Store.ports;
+                                name: "Port";
                                 index <=> Store.m-port;
                                 selected(i) => {
                                     Store.m-pick-port(i);
@@ -372,14 +369,15 @@ component MeterView inherits Rectangle {
                         SetRow {
                             name: "Line settings";
                             Value {
-                                text: "19200 · 8 · N · 2";
+                                text: "19200, 8N2";
                             }
                         }
                         SetRow {
                             tall: true;
                             name: "Follow the meter when its COM number changes";
                             Toggle {
-                                width: 2.7 * Theme.rem;
+                                width: 3.8 * Theme.rem;
+                                name: "Follow the meter";
                                 checked <=> Store.m-follow;
                                 toggled => {
                                     Store.m-set-follow(self.checked);
@@ -390,7 +388,8 @@ component MeterView inherits Rectangle {
                             tall: true;
                             name: "Demo meter (no hardware, for training)";
                             Toggle {
-                                width: 2.7 * Theme.rem;
+                                width: 3.8 * Theme.rem;
+                                name: "Demo meter";
                                 checked <=> Store.m-demo;
                                 toggled => {
                                     Store.m-set-demo(self.checked);
@@ -404,27 +403,13 @@ component MeterView inherits Rectangle {
                             }
                         }
                         HorizontalLayout {
-                            spacing: 0.6 * Theme.rem;
-                            padding-top: 0.8 * Theme.rem;
+                            padding-top: 0.5 * Theme.rem;
+                            alignment: end;
                             Btn {
-                                horizontal-stretch: 1;
-                                preferred-width: 0px;
                                 text: "Refresh ports";
+                                kind: "white";
                                 clicked => {
                                     Store.m-refresh();
-                                }
-                            }
-                            Btn {
-                                horizontal-stretch: 1;
-                                preferred-width: 0px;
-                                text: Store.m-running ? "Disconnect" : "Connect";
-                                kind: Store.m-running ? "plain" : "primary";
-                                clicked => {
-                                    if Store.m-running {
-                                        Store.m-disconnect();
-                                    } else {
-                                        Store.m-connect();
-                                    }
                                 }
                             }
                         }
@@ -432,11 +417,9 @@ component MeterView inherits Rectangle {
                 }
                 Card {
                     vertical-stretch: 1;
+                    title: "Match the meter";
                     VerticalLayout {
                         alignment: start;
-                        Section {
-                            text: "Match the meter";
-                        }
                         SetRow {
                             tall: true;
                             name: "Unit shown on the meter";
@@ -444,6 +427,7 @@ component MeterView inherits Rectangle {
                             Combo {
                                 width: 8.5 * Theme.rem;
                                 model: Store.units;
+                                name: "Unit shown on the meter";
                                 index <=> Store.m-unit;
                                 selected(i) => {
                                     Store.m-set-unit(i);
@@ -456,6 +440,7 @@ component MeterView inherits Rectangle {
                             Combo {
                                 width: 17 * Theme.rem;
                                 model: Store.dirs;
+                                name: "Readings that count";
                                 index <=> Store.m-dir;
                                 selected(i) => {
                                     Store.m-set-dir(i);
@@ -489,6 +474,7 @@ component MeterView inherits Rectangle {
                             name: "Name in the XML";
                             Input {
                                 width: 11 * Theme.rem;
+                                name: "Name in the XML";
                                 text <=> Store.m-device;
                                 edited(t) => {
                                     Store.m-set-device(t);
@@ -509,14 +495,18 @@ component MeterView inherits Rectangle {
 
 export component MeterPage inherits Rectangle {
     VerticalLayout {
-        padding: Theme.pad;
-        spacing: Theme.gap;
+        padding-left: Theme.pad;
+        padding-right: Theme.pad;
+        padding-bottom: 1.4 * Theme.rem;
         HorizontalLayout {
+            height: 4.2 * Theme.rem;
+            padding-top: (self.height - Theme.control) / 2;
+            padding-bottom: self.padding-top;
             spacing: 0.9 * Theme.rem;
             Text {
-                text: "Kilews KTM-150";
-                font-size: 1.45 * Theme.rem;
-                font-weight: 600;
+                text: "Torque Meter";
+                font-size: Theme.t-page;
+                font-weight: 700;
                 color: Theme.ink;
                 vertical-alignment: center;
             }
@@ -532,19 +522,30 @@ export component MeterPage inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 preferred-width: 0px;
-                text: Store.m-raw ? "Every line the meter sent, decoded and as bytes." : "Click a key on the meter to see how to set it there.";
+                text: Store.m-raw ? "Every line the meter sent, decoded and as bytes" : "Click a key on the meter to see how to set it there";
                 color: Theme.faint;
                 font-size: Theme.t-body;
                 vertical-alignment: center;
                 overflow: elide;
             }
-            // the whole message; the header has the short one
+            // the whole message; the menu has the short one
             VerticalLayout {
                 alignment: center;
                 link := Chip {
                     max-width: 32 * Theme.rem;
                     text: Store.link-text;
                     tone: Store.link-tone == "ok" ? "ok" : Store.link-tone == "bad" ? "ng" : Store.link-tone == "demo" ? "info" : "wait";
+                }
+            }
+            Btn {
+                text: Store.m-running ? "Disconnect" : "Connect";
+                kind: Store.m-running ? "plain" : "primary";
+                clicked => {
+                    if Store.m-running {
+                        Store.m-disconnect();
+                    } else {
+                        Store.m-connect();
+                    }
                 }
             }
         }

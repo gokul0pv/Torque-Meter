@@ -12,11 +12,10 @@ export component RawLines inherits Card {
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
-            spacing: 0.15 * Theme.rem;
             Text {
                 text: "Meter lines, newest first";
                 font-size: Theme.t-title;
-                font-weight: 600;
+                font-weight: 700;
                 color: Theme.ink;
                 overflow: elide;
             }
@@ -29,19 +28,21 @@ export component RawLines inherits Card {
         }
         Btn {
             text: Store.raw-paused ? "Resume" : "Pause";
-            kind: Store.raw-paused ? "primary" : "plain";
+            kind: Store.raw-paused ? "primary" : "white";
             clicked => {
                 Store.raw-paused = !Store.raw-paused;
             }
         }
         Btn {
             text: "Clear";
+            kind: "white";
             clicked => {
                 Store.raw-clear();
             }
         }
         Btn {
             text: "Log folder";
+            kind: "white";
             clicked => {
                 Store.open-logs();
             }
@@ -66,7 +67,7 @@ export component RawLines inherits Card {
                 width: parent.width;
                 height: parent.height;
                 for l in Store.raw: RowLine {
-                    height: 2.1 * Theme.rem;
+                    height: 2.4 * Theme.rem;
                     HorizontalLayout {
                         padding-right: 1 * Theme.rem;
                         spacing: 1 * Theme.rem;

@@ -34,21 +34,15 @@ component Plot inherits Rectangle {
         y: root.data.band-y;
         width: root.data.band-w;
         height: root.data.band-h;
-        border-radius: 6px;
-        background: #f0f7f2;
+        border-radius: 8px;
+        background: #ddf2e6;
     }
     if root.data.grid != "": Layer {
         bw: root.w;
         bh: root.h;
         commands: root.data.grid;
-        stroke: Theme.line-soft;
+        stroke: Theme.number;
         stroke-width: 1px;
-    }
-    if root.data.fill != "": Layer {
-        bw: root.w;
-        bh: root.h;
-        commands: root.data.fill;
-        fill: @linear-gradient(180deg, Theme.accent.with-alpha(0.28) 0%, Theme.accent.with-alpha(0) 85%);
     }
     for b in root.data.bars: Rectangle {
         x: b.x;
@@ -86,7 +80,7 @@ component Plot inherits Rectangle {
         y: l.valign == 0 ? l.y : l.valign == 1 ? l.y - th / 2 : l.y - th;
         text: l.text;
         font-size: Theme.t-chart;
-        font-weight: l.strong ? 600 : 400;
+        font-weight: l.strong ? 700 : 500;
         color: l.color;
     }
     if root.data.empty: Text {
@@ -153,20 +147,12 @@ export component LiveChart inherits Sized {
         h: root.height;
         data: root.data.base;
     }
-    // only the plot's width: what steps in does not cross the names of the limits
-    Rectangle {
-        x: 0;
+    Plot {
+        x: root.behind;
         y: 0;
-        width: root.data.right;
-        height: root.height;
-        clip: root.behind != 0px;
-        Plot {
-            x: root.behind;
-            y: 0;
-            w: root.width;
-            h: root.height;
-            ring: 2px;
-            data: root.data.run;
-        }
+        w: root.width;
+        h: root.height;
+        ring: 1.5px;
+        data: root.data.run;
     }
 }

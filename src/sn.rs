@@ -1,4 +1,4 @@
-//! The screwdriver SN interlock: a station has 1 to 3 SN boxes, and every one it uses must hold
+//! The screwdriver SN interlock: a station has 1 to 4 SN boxes, and every one it uses must hold
 //! its own serial number before a reading is counted. No UI here.
 
 /// Longest SN a box takes, in characters.
@@ -107,11 +107,13 @@ mod tests {
 
     #[test]
     fn every_fill_order() {
-        let orders: [&[usize]; 9] = [&[0], &[0, 1], &[1, 0], &[0, 1, 2], &[0, 2, 1], &[1, 0, 2], &[1, 2, 0], &[2, 0, 1], &[2, 1, 0]];
+        // every number of 0 to 3 in base 4 with no box twice is an order
+        let orders = (1..=4u32).flat_map(|n| (0..4usize.pow(n)).map(move |c| (0..n).map(|k| c / 4usize.pow(k) % 4).collect::<Vec<_>>()))
+            .filter(|o| (0..o.len()).all(|b| o.contains(&b)));
         for order in orders {
             let need = order.len();
             let mut boxes = vec![String::new(); need];
-            for &slot in order {
+            for &slot in &order {
                 let first = boxes.iter().position(|s| s.is_empty()).unwrap();
                 assert_eq!(check(&boxes, need), Err(Problem::Missing(first)), "{:?}", order);
                 assert_eq!(next_empty(&boxes, need), Some(first), "{:?}", order);
@@ -125,8 +127,8 @@ mod tests {
 
     #[test]
     fn duplicates_in_every_pair() {
-        for (need, i, j) in [(2, 0, 1), (3, 0, 1), (3, 0, 2), (3, 1, 2)] {
-            let mut boxes = b(&["A1", "B2", "C3"]);
+        for (need, i, j) in [(2, 0, 1), (3, 0, 1), (3, 0, 2), (3, 1, 2), (4, 0, 3), (4, 2, 3)] {
+            let mut boxes = b(&["A1", "B2", "C3", "D4"]);
             boxes[i] = "sn-x".into();
             boxes[j] = " SN-X ".into();
             assert_eq!(check(&boxes, need), Err(Problem::Duplicate(i, j)));
@@ -165,11 +167,13 @@ mod tests {
         assert_eq!(next_empty(&b(&["A", ""]), 1), None);
     }
 
-    /// Every order of 1 to 3 boxes, each box typed with or without Enter: nothing typed is lost
+    /// Every order of 1 to 4 boxes, each box typed with or without Enter: nothing typed is lost
     /// and the check passes only once all boxes are filled.
     #[test]
     fn typed_ahead_in_any_order_with_and_without_enter() {
-        let orders: [&[usize]; 9] = [&[0], &[0, 1], &[1, 0], &[0, 1, 2], &[0, 2, 1], &[1, 0, 2], &[1, 2, 0], &[2, 0, 1], &[2, 1, 0]];
+        // every number of 0 to 3 in base 4 with no box twice is an order
+        let orders = (1..=4u32).flat_map(|n| (0..4usize.pow(n)).map(move |c| (0..n).map(|k| c / 4usize.pow(k) % 4).collect::<Vec<_>>()))
+            .filter(|o| (0..o.len()).all(|b| o.contains(&b)));
         for order in orders {
             let need = order.len();
             for enters in 0..1u32 << need {
@@ -191,20 +195,20 @@ mod tests {
 
     #[test]
     fn changed_mid_cycle_in_each_box() {
-        let taken = b(&["A", "B", "C"]);
+        let taken = b(&["A", "B", "C", "D"]);
         assert_eq!(changed(&taken, &taken), None);
-        for i in 0..3 {
+        for i in 0..4 {
             let mut boxes = taken.clone();
             boxes[i] = "X".into();
             assert_eq!(changed(&boxes, &taken), Some(i));
-            assert_eq!(enter(&boxes, 3, i, Some(&taken)), Entry::Changed);
+            assert_eq!(enter(&boxes, 4, i, Some(&taken)), Entry::Changed);
             boxes[i] = format!(" {} ", taken[i]);
             assert_eq!(changed(&boxes, &taken), None);
-            assert_eq!(enter(&boxes, 3, i, Some(&taken)), Entry::Taken(taken[i].clone()));
+            assert_eq!(enter(&boxes, 4, i, Some(&taken)), Entry::Taken(taken[i].clone()));
             boxes[i].clear();
             assert_eq!(changed(&boxes, &taken), None);
         }
-        assert_eq!(changed(&b(&["A", "X", "Y"]), &taken), Some(1));
+        assert_eq!(changed(&b(&["A", "X", "Y", "D"]), &taken), Some(1));
         // boxes the station does not use are never looked at
         assert_eq!(changed(&b(&["A", "X", "Y"]), &taken[..1]), None);
     }

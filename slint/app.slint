@@ -1,9 +1,9 @@
-// Smart Torque Meter window: header with the tabs, the current screen, sign-in and other dialogs, toasts.
+// Smart Torque Meter window: the menu on top, the current screen, sign-in and other dialogs, toasts.
 // Drawn by Slint's software renderer: no browser engine, no GPU driver, no runtime to install.
 
 import { Theme } from "theme.slint";
 import { Store, Fact, CellData, Series, Dot, Bar, ChartLabel, ChartData, ProgRow, TreeRow, HistRow, LineData, ReadRow } from "store.slint";
-import { Btn, Input, Field, Note, Segmented, Enter } from "widgets.slint";
+import { Btn, Input, Field, Note, Lock, Enter } from "widgets.slint";
 import { LivePage } from "live.slint";
 import { ProgramPage } from "program.slint";
 import { AnalysePage } from "analyse.slint";
@@ -12,6 +12,72 @@ import { MeterPage } from "meter.slint";
 import { DummyPage } from "dummy.slint";
 
 export { Theme, Store, Fact, CellData, Series, Dot, Bar, ChartLabel, ChartData, ProgRow, TreeRow, HistRow, LineData, ReadRow }
+
+// One page of the menu: its drawing, or a lock until an engineer signs in, and its name.
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> locked;
+    in property <bool> on;
+    in property <bool> tight;
+    callback clicked;
+    property <color> ink: root.on ? Theme.accent-ink : ta.has-hover ? Theme.ink : Theme.subtle;
+    min-width: line.preferred-width;
+    horizontal-stretch: 0;
+    height: 3.4 * Theme.rem;
+    border-radius: self.height / 2;
+    background: root.on ? Theme.accent-tint : ta.has-hover ? Theme.inner : Theme.inner.with-alpha(0);
+    animate background { duration: Theme.d-fast; }
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.on;
+    accessible-action-default => {
+        root.clicked();
+    }
+    line := HorizontalLayout {
+        padding-left: (root.tight ? 0.65 : 1.1) * Theme.rem;
+        padding-right: (root.tight ? 0.75 : 1.35) * Theme.rem;
+        spacing: (root.tight ? 0.45 : 0.65) * Theme.rem;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: (root.tight ? 1.4 : 1.55) * Theme.rem;
+                height: self.width;
+                if root.locked: Lock {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    tint: root.ink;
+                }
+                if !root.locked: Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: root.icon;
+                    stroke: root.ink;
+                    stroke-width: 0.15 * Theme.rem;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: (root.tight ? 1.08 : 1.18) * Theme.rem;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
 
 // A dialog over the dimmed window. The content goes in the panel, one under the other.
 component Dialog inherits Rectangle {
@@ -22,7 +88,7 @@ component Dialog inherits Rectangle {
     init => {
         root.shown = 1;
     }
-    background: #17191c.with-alpha(0.5 * root.shown);
+    background: Theme.ink.with-alpha(0.45 * root.shown);
     TouchArea { }
     Rectangle {
         width: root.panel-width;
@@ -30,15 +96,15 @@ component Dialog inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2.4 + (1 - root.shown) * 1 * Theme.rem;
         opacity: root.shown;
-        background: Theme.surface;
+        background: Theme.panel;
         border-radius: Theme.r-lg;
         box := VerticalLayout {
-            padding: 1.6 * Theme.rem;
-            spacing: 0.9 * Theme.rem;
+            padding: 1.9 * Theme.rem;
+            spacing: 1 * Theme.rem;
             Text {
                 text: root.title;
-                font-size: 1.45 * Theme.rem;
-                font-weight: 600;
+                font-size: 1.6 * Theme.rem;
+                font-weight: 700;
                 color: Theme.ink;
                 wrap: word-wrap;
             }
@@ -63,6 +129,7 @@ export component App inherits Window {
     background: Theme.canvas;
     default-font-family: Theme.sans;
     default-font-size: Theme.rem;
+    default-font-weight: 500;
 
     property <length> ww: self.width;
     property <length> wh: self.height;
@@ -77,8 +144,14 @@ export component App inherits Window {
         Theme.win-height = self.wh;
     }
 
-    // the screens behind the tabs, in the order of the tabs
-    property <[string]> tab-pages: ["live", "program", "meter", "analyse", "settings"];
+    // the pages in the menu; the drawings are 24 by 24
+    property <[{ page: string, text: string, icon: string }]> tabs: [
+        { page: "live", text: "Live", icon: "M 3 13 h 4 l 3 -8 l 4 14 l 3 -6 h 4" },
+        { page: "program", text: "Program", icon: "M 8 6 h 13 M 8 12 h 13 M 8 18 h 13 M 3.5 6 h 0.1 M 3.5 12 h 0.1 M 3.5 18 h 0.1" },
+        { page: "meter", text: "Torque Meter", icon: "M 5 3 h 14 v 18 h -14 Z M 8.5 6.5 h 7 v 4.5 h -7 Z M 9 15 h 0.1 M 12 15 h 0.1 M 15 15 h 0.1 M 9 18 h 0.1 M 12 18 h 0.1 M 15 18 h 0.1" },
+        { page: "analyse", text: "Analyse", icon: "M 4 20 V 10 M 10 20 V 4 M 16 20 v -7 M 21 20 H 3" },
+        { page: "settings", text: "Settings", icon: "M 4 7 h 9 M 17 7 h 3 M 4 17 h 3 M 11 17 h 9 M 15 4.5 v 5 M 9 14.5 v 5" },
+    ];
     pure function tab-of(p: string) -> int {
         // Dummy XML is reached from Settings
         return p == "live" ? 0 : p == "program" ? 1 : p == "meter" ? 2 : p == "analyse" ? 3 : 4;
@@ -96,22 +169,18 @@ export component App inherits Window {
     }
 
     VerticalLayout {
-        // ---- header
-        Rectangle {
-            height: 4 * Theme.rem;
-            background: Theme.surface;
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: Theme.line-soft;
-            }
+        // ---- the menu
+        bar := Rectangle {
+            property <bool> tight: Theme.win-width < 1250px;
+            height: 4.8 * Theme.rem;
             HorizontalLayout {
                 padding-left: Theme.pad;
                 padding-right: Theme.pad;
                 spacing: 0.8 * Theme.rem;
-                // both sides take the same room, so the tabs are in the middle
+                // both sides take the same room, so the menu is in the middle; in a narrow window the
+                // name of the meter gets it all
                 HorizontalLayout {
-                    horizontal-stretch: 1;
+                    horizontal-stretch: bar.tight ? 0 : 1;
                     preferred-width: 0px;
                     alignment: start;
                     spacing: 0.75 * Theme.rem;
@@ -119,15 +188,15 @@ export component App inherits Window {
                         alignment: center;
                         Image {
                             source: @image-url("../assets/logo-small.png");
-                            width: 2.2 * Theme.rem;
-                            height: 2.2 * Theme.rem;
+                            width: 2.6 * Theme.rem;
+                            height: 2.6 * Theme.rem;
                         }
                     }
                     Text {
                         text: "Smart Torque Meter";
                         color: Theme.ink;
-                        font-weight: 600;
-                        font-size: (Theme.win-width > 1150px ? 1.26 : 1.05) * Theme.rem;
+                        font-weight: 700;
+                        font-size: (Theme.win-width > 1250px ? 1.32 : 1.05) * Theme.rem;
                         vertical-alignment: center;
                     }
                     VerticalLayout {
@@ -141,18 +210,17 @@ export component App inherits Window {
                 }
                 VerticalLayout {
                     alignment: center;
-                    Segmented {
-                        tight: Theme.win-width < 1250px;
-                        items: [
-                            { text: "Live" },
-                            { text: "Program", locked: !Store.engineer },
-                            { text: "Torque Meter", locked: !Store.engineer },
-                            { text: "Analyse", locked: !Store.engineer },
-                            { text: "Settings", locked: !Store.engineer },
-                        ];
-                        index: root.tab-of(Store.page);
-                        picked(i) => {
-                            root.go(root.tab-pages[i]);
+                    HorizontalLayout {
+                        spacing: (bar.tight ? 0.1 : 0.3) * Theme.rem;
+                        for t[i] in root.tabs: NavItem {
+                            text: t.text;
+                            icon: t.icon;
+                            tight: bar.tight;
+                            locked: i > 0 && !Store.engineer;
+                            on: root.tab-of(Store.page) == i;
+                            clicked => {
+                                root.go(t.page);
+                            }
                         }
                     }
                 }
@@ -160,25 +228,25 @@ export component App inherits Window {
                     horizontal-stretch: 1;
                     preferred-width: 0px;
                     alignment: end;
-                    spacing: 0.9 * Theme.rem;
+                    spacing: (bar.tight ? 0.7 : 1) * Theme.rem;
                     HorizontalLayout {
-                        spacing: 0.45 * Theme.rem;
+                        spacing: 0.55 * Theme.rem;
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
-                                width: 0.55 * Theme.rem;
-                                height: 0.55 * Theme.rem;
+                                width: 0.75 * Theme.rem;
+                                height: 0.75 * Theme.rem;
                                 border-radius: self.width / 2;
-                                background: Store.link-tone == "ok" ? Theme.ok : Store.link-tone == "bad" ? Theme.ng : Store.link-tone == "demo" ? Theme.accent : Theme.wait;
+                                background: Store.link-tone == "ok" ? #17a566 : Store.link-tone == "bad" ? Theme.ng : Store.link-tone == "demo" ? Theme.accent : #e09a1a;
                                 animate background { duration: Theme.d-move; }
                             }
                         }
                         Text {
                             text: Store.link-short;
-                            color: Store.link-tone == "ok" ? Theme.ok : Store.link-tone == "bad" ? Theme.ng-ink : Store.link-tone == "demo" ? Theme.accent-ink : Theme.wait;
-                            max-width: (Theme.win-width > 1250px ? 17 : 10) * Theme.rem;
+                            color: Store.link-tone == "ok" ? Theme.ink : Store.link-tone == "bad" ? Theme.ng-ink : Store.link-tone == "demo" ? Theme.accent-ink : Theme.wait;
+                            max-width: 17 * Theme.rem;
                             font-size: Theme.t-body;
-                            font-weight: 500;
+                            font-weight: 600;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -253,7 +321,7 @@ export component App inherits Window {
         x: (root.width - self.width) / 2;
         width: min(toast-text.preferred-width + 2.8 * Theme.rem, root.width - 4 * Theme.rem);
         height: toast-text.preferred-height + 1.4 * Theme.rem;
-        border-radius: Theme.r-lg;
+        border-radius: min(self.height / 2, Theme.r-lg);
         background: Store.toast-tone == "ng" ? Theme.ng : Store.toast-tone == "ok" ? Theme.ok : Store.toast-tone == "wait" ? Theme.wait : Theme.ink;
         animate background { duration: Theme.d-fast; }
         toast-text := Text {
@@ -288,7 +356,7 @@ export component App inherits Window {
             text: Store.login-error;
             color: Theme.ng-ink;
             font-size: Theme.t-body;
-            font-weight: 500;
+            font-weight: 600;
             wrap: word-wrap;
         }
         HorizontalLayout {
@@ -296,6 +364,7 @@ export component App inherits Window {
             alignment: end;
             Btn {
                 text: "Cancel";
+                kind: "white";
                 clicked => {
                     Store.login-open = false;
                     Store.login-pw = "";
@@ -334,6 +403,7 @@ export component App inherits Window {
             alignment: end;
             Btn {
                 text: "Cancel";
+                kind: "white";
                 clicked => {
                     Store.confirm-open = false;
                     Store.confirm-no();
@@ -373,6 +443,7 @@ export component App inherits Window {
             alignment: end;
             Btn {
                 text: "Cancel";
+                kind: "white";
                 clicked => {
                     Store.copy-open = false;
                 }

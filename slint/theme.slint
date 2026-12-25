@@ -1,86 +1,79 @@
-// Smart Torque Meter design tokens, the "Precision" look: white panels with a fine line on a light
-// grey ground, one black display for the live value, blue as the one accent. Green, red and amber
+// Smart Torque Meter design tokens, the "Modern" look: a white ground, light grey panels without
+// lines, everything rounded, buttons and tags as pills, blue as the one accent. Green, red and amber
 // only ever mean OK, NG and "needs you".
 // Every size is a multiple of rem, and rem follows the window (13.5 px at 1366 x 768).
 
-import "../assets/Geist-Regular.ttf";
-import "../assets/Geist-Medium.ttf";
-import "../assets/Geist-SemiBold.ttf";
-import "../assets/Geist-Bold.ttf";
+import "../assets/Figtree-Medium.ttf";
+import "../assets/Figtree-SemiBold.ttf";
+import "../assets/Figtree-Bold.ttf";
+import "../assets/Figtree-ExtraBold.ttf";
 
 export global Theme {
     in-out property <length> win-width: 1366px;
     in-out property <length> win-height: 768px;
     out property <length> rem: clamp(0.003 * win-width + 0.004 * win-height + 6.3px, 11px, 18px);
-    out property <length> gap: 0.9 * rem;
-    out property <length> pad: 1.3 * rem;
-    // panels, fields and buttons, small things inside them
-    out property <length> r-lg: 1.2 * rem;
-    out property <length> r-md: 0.65 * rem;
-    out property <length> r-sm: 0.45 * rem;
-    // fields, buttons and pickers are all this high
-    out property <length> control: 2.65 * rem;
+    out property <length> gap: 1 * rem;
+    out property <length> pad: 1.6 * rem;
+    // panels, fields, small things inside them; buttons and tags are pills
+    out property <length> r-lg: 1.9 * rem;
+    out property <length> r-md: 1.1 * rem;
+    out property <length> r-sm: 0.75 * rem;
+    // fields, buttons and pickers are all this high; a low window has a little less room
+    out property <length> control: clamp(2.6 * win-height / 620px, 2.6, 3.1) * rem;
 
-    out property <string> sans: "Geist";
+    out property <string> sans: "Figtree";
     // raw bytes from the meter only
     out property <string> mono: "Consolas";
     // text sizes; small is the least used anywhere
-    out property <length> t-small: 0.88 * rem;
-    out property <length> t-chart: 0.82 * rem;
-    out property <length> t-body: 1.05 * rem;
-    out property <length> t-title: 1.2 * rem;
-    out property <length> t-value: 2.15 * rem;
+    out property <length> t-small: 1 * rem;
+    out property <length> t-chart: 0.95 * rem;
+    out property <length> t-body: 1.1 * rem;
+    out property <length> t-title: 1.26 * rem;
+    out property <length> t-page: 1.85 * rem;
 
-    out property <color> canvas: #f4f5f6;
+    out property <color> canvas: #ffffff;
+    out property <color> panel: #f3f5f9;
+    // fields, lists and dialogs on a panel
     out property <color> surface: #ffffff;
-    out property <color> inner: #f4f5f6;
-    out property <color> inner-hover: #ebedef;
-    out property <color> line: #d3d7db;
-    out property <color> line-soft: #e3e5e8;
-    out property <color> ink: #17191c;
-    out property <color> subtle: #4b5159;
-    out property <color> faint: #5d636b;
-    // the black live display and what is written on it
-    out property <color> display: #17191c;
-    out property <color> display-rail: #3a3f46;
-    out property <color> display-soft: #c5cad0;
-    out property <color> display-ok: #35c46f;
-    out property <color> display-ng: #ff7a70;
-    out property <color> display-wait: #ffcb6b;
-    out property <color> accent: #0a66ff;
-    out property <color> accent-hover: #0857db;
-    out property <color> accent-ink: #0a4fcc;
-    out property <color> accent-tint: #e6efff;
-    out property <color> ok: #14803f;
-    out property <color> ok-tint: #e8f6ed;
-    out property <color> ng: #d92b2b;
-    out property <color> ng-hover: #bc2222;
-    // red words on ng-tint
-    out property <color> ng-ink: #b91f1f;
-    out property <color> ng-tint: #fde8e6;
-    out property <color> wait: #8a5200;
-    out property <color> wait-tint: #fff0d1;
+    // fields and buttons on the white ground
+    out property <color> inner: #eef1f7;
+    out property <color> inner-hover: #e4e8f0;
+    // the track of a switch with choices, cells still empty
+    out property <color> track: #e4e8f0;
+    out property <color> number: #dbe1ec;
+    out property <color> ink: #141a2a;
+    out property <color> subtle: #465069;
+    out property <color> faint: #525c74;
+    out property <color> accent: #2456e6;
+    out property <color> accent-hover: #1d49c9;
+    out property <color> accent-ink: #1a43c4;
+    out property <color> accent-tint: #e2e9ff;
+    out property <color> off: #8a94aa;
+    out property <color> ok: #0f8150;
+    out property <color> ok-ink: #0b5a37;
+    out property <color> ok-tint: #cdeedd;
+    out property <color> ng: #cf2e2e;
+    out property <color> ng-hover: #b52424;
+    // red words on a light ground
+    out property <color> ng-ink: #b3241b;
+    out property <color> ng-tint: #fbe0dd;
+    out property <color> wait: #7a4a00;
+    out property <color> wait-tint: #ffe9bd;
+    out property <color> shade: #1a2e6e26;
 
     // ---- motion: lively but quick. The Animations switch in Settings turns every one off.
     in-out property <bool> animations: true;
     // hover, press and colour changes
     out property <duration> d-fast: root.animations ? 120ms : 0ms;
-    // the thumb of a segmented control, dialogs, toasts, a page coming in
+    // the thumb of a switch with choices, dialogs, toasts, a page coming in
     out property <duration> d-move: root.animations ? 190ms : 0ms;
     // a filled cell or a new stage
     out property <duration> d-pop: root.animations ? 260ms : 0ms;
     // the live number, its marker, the chart's step to the left
     out property <duration> d-count: root.animations ? 300ms : 0ms;
 
-    // ---- names of the look before this one, for screens not restyled yet
-    out property <color> blue: accent-ink;
-    out property <color> blue-tint: accent-tint;
-    out property <color> violet: accent;
-    out property <color> teal: accent;
-    out property <color> orange: accent;
-
     public pure function tone(t: string) -> color {
-        if t == "ok" { return ok; }
+        if t == "ok" { return ok-ink; }
         if t == "ng" { return ng-ink; }
         if t == "wait" { return wait; }
         if t == "info" { return accent-ink; }
@@ -91,6 +84,6 @@ export global Theme {
         if t == "ng" { return ng-tint; }
         if t == "wait" { return wait-tint; }
         if t == "info" { return accent-tint; }
-        return inner;
+        return track;
     }
 }

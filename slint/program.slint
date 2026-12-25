@@ -5,30 +5,13 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store } from "store.slint";
-import { Enter, Card, Btn, Input, Combo, Check, Chevron, Label, Row, Note, HeadCell, BodyCell } from "widgets.slint";
-
-// A label over one control, always as high as its neighbours.
-export component Stack inherits VerticalLayout {
-    in property <string> label;
-    height: 4.2 * Theme.rem;
-    spacing: 0.3 * Theme.rem;
-    horizontal-stretch: 1;
-    min-width: 3 * Theme.rem;
-    preferred-width: 0px;
-    Label {
-        text: root.label;
-        overflow: elide;
-        vertical-alignment: bottom;
-    }
-    @children
-}
+import { Enter, Card, PageHead, Btn, Input, Combo, Choice, Check, Chevron, Label, Row, Note, HeadCell, BodyCell } from "widgets.slint";
 
 // A drop-down in the form's Enter order: Enter goes on, as in every other box. Space or a click opens
-// the list, the arrow keys choose with or without it; where the choices are numbers, so does the digit.
+// the list, the arrow keys choose with or without it.
 component FormCombo inherits FocusScope {
     in property <[string]> model;
     in-out property <int> index <=> c.index;
-    in property <bool> digits;
     callback next();
     public function focus-field() {
         c.focus();
@@ -40,21 +23,26 @@ component FormCombo inherits FocusScope {
             root.next();
             return accept;
         }
-        if root.digits && e.text.is-float() && e.text.to-float() >= 1 && e.text.to-float() <= root.model.length {
-            root.index = e.text.to-float() - 1;
-            return accept;
-        }
         reject
     }
     c := Combo {
+        name: "Torque unit";
+        height: root.height;
         model: root.model;
     }
 }
 
-// Set, Hi and Low of one screwdriver. All three rows are always there, so Enter can go on to one; those
+component FormRow inherits Row {
+    in property <length> tall;
+    height: root.tall;
+    label-width: 11.1 * Theme.rem;
+}
+
+// Set, Hi and Low of one screwdriver. All four rows are always there, so Enter can go on to one; those
 // the station does not use take no room and cannot be reached.
 component TorqueRow inherits Rectangle {
     in property <int> slot;
+    in property <length> tall;
     in-out property <string> set <=> s.text;
     in-out property <string> hi <=> h.text;
     in-out property <string> low <=> l.text;
@@ -65,21 +53,23 @@ component TorqueRow inherits Rectangle {
         s.select-all();
     }
     visible: root.used;
-    height: root.used ? Theme.control + 0.5 * Theme.rem : 0px;
+    height: root.used ? root.tall + 0.35 * Theme.rem : 0px;
     clip: !root.used;
     HorizontalLayout {
         y: 0;
-        height: Theme.control;
+        height: root.tall;
         spacing: 0.6 * Theme.rem;
         Label {
-            width: 6.6 * Theme.rem;
-            text: Store.f-drivers == 0 ? Store.units[Store.f-unit] : root.slot;
+            width: 10.5 * Theme.rem;
+            text: "Screwdriver " + root.slot;
             font-size: Theme.t-body;
             color: Theme.ink;
-            font-weight: 600;
+            font-weight: 700;
             vertical-alignment: center;
         }
         s := Input {
+            name: "Set " + root.slot;
+            height: root.tall;
             enabled: root.used;
             preferred-width: 0px;
             right: true;
@@ -89,6 +79,8 @@ component TorqueRow inherits Rectangle {
             }
         }
         h := Input {
+            name: "Hi " + root.slot;
+            height: root.tall;
             enabled: root.used;
             preferred-width: 0px;
             right: true;
@@ -98,6 +90,8 @@ component TorqueRow inherits Rectangle {
             }
         }
         l := Input {
+            name: "Low " + root.slot;
+            height: root.tall;
             enabled: root.used;
             preferred-width: 0px;
             right: true;
@@ -146,6 +140,8 @@ component NameInput inherits FocusScope {
         reject
     }
     f := Input {
+        name: root.level == 0 ? "BU" : "Model";
+        height: root.height;
         placeholder: root.placeholder;
         edited(t) => {
             Store.prog-typed(root.level);
@@ -169,11 +165,21 @@ component NameInput inherits FocusScope {
 }
 
 export component ProgramPage inherits Rectangle {
-    property <length> item-h: 2.3 * Theme.rem;
-    property <length> form-w: 28 * Theme.rem;
+    property <length> item-h: 2.6 * Theme.rem;
+    property <bool> tight: Theme.win-width < 1250px;
+    property <length> form-w: (root.tight ? 32 : 36) * Theme.rem;
+    // shares of the columns: the name gets more where there is little
+    property <float> c-name: root.tight ? 45 : 36;
+    property <float> c-jig: root.tight ? 14 : 16;
+    property <float> c-unit: 8;
+    property <float> c-count: root.tight ? 8 : 7;
+    property <float> c-driver: root.tight ? 5 : 13;
+    property <float> c-value: 10;
     // the table's columns are shares of 110 of the room between the panel's edges and the gaps
     property <length> col-gap: 0.6 * Theme.rem;
-    property <length> share: (root.width - 2 * Theme.pad - Theme.gap - root.form-w - 4.4 * Theme.rem - 7 * root.col-gap) / 110;
+    property <length> share: (root.width - 2 * Theme.pad - Theme.gap - root.form-w - 4.8 * Theme.rem - 7 * root.col-gap) / 110;
+    // the form always shows whole, with its message and four screwdrivers: eleven boxes share the room
+    property <length> box-h: min(Theme.control, (root.height - 15.3 * Theme.rem - 3 * Theme.control) / 11);
     // a click beside everything else closes the list of names
     TouchArea {
         clicked => {
@@ -181,25 +187,47 @@ export component ProgramPage inherits Rectangle {
         }
     }
     Enter {
-        HorizontalLayout {
-            padding: Theme.pad;
-            padding-top: Theme.gap;
-            padding-bottom: Theme.gap;
+        VerticalLayout {
+            padding-left: Theme.pad;
+            padding-right: Theme.pad;
+            padding-bottom: 1.4 * Theme.rem;
+            // ---- what concerns the whole list
+            PageHead {
+                title: "Program";
+                sub: Store.tree-title;
+                Btn {
+                    text: "Import";
+                    clicked => {
+                        Store.tree-import();
+                    }
+                }
+                Btn {
+                    text: "Export";
+                    clicked => {
+                        Store.tree-export();
+                    }
+                }
+                Btn {
+                    text: "New program";
+                    kind: "primary";
+                    clicked => {
+                        Store.prog-new();
+                    }
+                }
+            }
+            HorizontalLayout {
+            vertical-stretch: 1;
             spacing: Theme.gap;
             Card {
                 horizontal-stretch: 1;
-                // ---- what concerns the whole list
                 HorizontalLayout {
                     spacing: 0.3 * Theme.rem;
-                    Text {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: Store.tree-title;
-                        font-size: Theme.t-title;
-                        font-weight: 600;
-                        color: Theme.ink;
-                        vertical-alignment: center;
-                        overflow: elide;
+                    Input {
+                        placeholder: "Search BU, Model or Station";
+                        text <=> Store.tree-search;
+                        edited(t) => {
+                            Store.tree-filter(t);
+                        }
                     }
                     Btn {
                         text: "Open all";
@@ -215,20 +243,6 @@ export component ProgramPage inherits Rectangle {
                             Store.tree-expand(false);
                         }
                     }
-                    Btn {
-                        text: "Import";
-                        kind: "quiet";
-                        clicked => {
-                            Store.tree-import();
-                        }
-                    }
-                }
-                Input {
-                    placeholder: "Search BU, Model or Station";
-                    text <=> Store.tree-search;
-                    edited(t) => {
-                        Store.tree-filter(t);
-                    }
                 }
                 VerticalLayout {
                     vertical-stretch: 1;
@@ -240,7 +254,7 @@ export component ProgramPage inherits Rectangle {
                             padding-right: 1.3 * Theme.rem;
                             spacing: root.col-gap;
                             HorizontalLayout {
-                                width: 33 * root.share;
+                                width: root.c-name * root.share;
                                 spacing: 0.5 * Theme.rem;
                                 Rectangle {
                                     width: 1.2 * Theme.rem;
@@ -248,6 +262,7 @@ export component ProgramPage inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     Check {
+                                        name: "Tick all";
                                         state: Store.tree-all;
                                         toggled => {
                                             Store.tree-check-all();
@@ -259,26 +274,26 @@ export component ProgramPage inherits Rectangle {
                                     text: "BU, Model, Station";
                                 }
                             }
-                            HeadCell { text: "Jig name"; width: 15 * root.share; }
-                            HeadCell { text: "Unit"; width: 8 * root.share; }
-                            HeadCell { text: "Count"; right: true; width: 7 * root.share; }
-                            HeadCell { text: "Screwdriver"; right: true; width: 14 * root.share; }
-                            HeadCell { text: "Set"; right: true; width: 11 * root.share; }
-                            HeadCell { text: "Hi"; right: true; width: 11 * root.share; }
-                            HeadCell { text: "Low"; right: true; width: 11 * root.share; }
-                        }
-                        Rectangle {
-                            y: parent.height - 1px;
-                            height: 1px;
-                            background: Theme.line;
+                            HeadCell { text: "Jig name"; width: root.c-jig * root.share; }
+                            HeadCell { text: "Unit"; width: root.c-unit * root.share; }
+                            HeadCell { text: "Count"; right: true; width: root.c-count * root.share; }
+                            HeadCell { text: root.tight ? "No." : "Screwdriver"; right: true; width: root.c-driver * root.share; }
+                            HeadCell { text: "Set"; right: true; width: root.c-value * root.share; }
+                            HeadCell { text: "Hi"; right: true; width: root.c-value * root.share; }
+                            HeadCell { text: "Low"; right: true; width: root.c-value * root.share; }
                         }
                     }
                     ListView {
                         vertical-stretch: 1;
                         for r[i] in Store.tree: Rectangle {
+                            accessible-role: list-item;
+                            accessible-label: r.label;
+                            accessible-item-selected: r.current;
                             // one line for each screwdriver
-                            height: (0.95 + 1.45 * r.lines) * Theme.rem;
-                            background: r.current ? Theme.accent-tint : rta.has-hover ? Theme.inner : transparent;
+                            property <string> ink: r.current ? "white" : "";
+                            height: (1.25 + 1.55 * r.lines) * Theme.rem;
+                            border-radius: 1.3 * Theme.rem;
+                            background: r.current ? Theme.accent : rta.has-hover ? Theme.inner-hover : Theme.inner-hover.with-alpha(0);
                             rta := TouchArea {
                                 clicked => {
                                     Store.tree-click(i);
@@ -290,10 +305,10 @@ export component ProgramPage inherits Rectangle {
                                 spacing: root.col-gap;
                                 HorizontalLayout {
                                     // a BU or Model name may use the empty jig column as well
-                                    width: r.kids ? 48 * root.share + root.col-gap : 33 * root.share;
+                                    width: r.kids ? (root.c-name + root.c-jig) * root.share + root.col-gap : root.c-name * root.share;
                                     spacing: 0.5 * Theme.rem;
                                     Rectangle {
-                                        width: r.level * 1.4 * Theme.rem;
+                                        width: r.level * (root.tight ? 0.9 : 1.4) * Theme.rem;
                                     }
                                     Rectangle {
                                         width: 1.2 * Theme.rem;
@@ -301,7 +316,7 @@ export component ProgramPage inherits Rectangle {
                                             x: (parent.width - self.width) / 2;
                                             y: (parent.height - self.height) / 2;
                                             down: r.open;
-                                            tint: Theme.subtle;
+                                            tint: Theme.ink;
                                         }
                                         if r.kids: TouchArea {
                                             mouse-cursor: pointer;
@@ -313,6 +328,7 @@ export component ProgramPage inherits Rectangle {
                                     VerticalLayout {
                                         alignment: center;
                                         Check {
+                                            name: "Tick " + r.label;
                                             state: r.state;
                                             toggled => {
                                                 Store.tree-check(i);
@@ -322,29 +338,30 @@ export component ProgramPage inherits Rectangle {
                                     BodyCell {
                                         horizontal-stretch: 1;
                                         text: r.label;
-                                        strong: r.level < 2;
+                                        strong: true;
+                                        tone: ink;
                                     }
                                 }
                                 // a BU or Model row has no values: how much is under it stands there
-                                if r.kids: BodyCell { text: r.info; tone: "faint"; width: 62 * root.share + 5 * root.col-gap; }
-                                if !r.kids: BodyCell { text: r.jig; width: 15 * root.share; }
-                                if !r.kids: BodyCell { text: r.unit; width: 8 * root.share; }
-                                if !r.kids: BodyCell { text: r.count; right: true; width: 7 * root.share; }
-                                if !r.kids: BodyCell { text: r.drivers; right: true; width: 14 * root.share; }
-                                if !r.kids: BodyCell { text: r.set; right: true; width: 11 * root.share; }
-                                if !r.kids: BodyCell { text: r.hi; right: true; width: 11 * root.share; }
-                                if !r.kids: BodyCell { text: r.low; right: true; width: 11 * root.share; }
+                                if r.kids: BodyCell { text: r.info; tone: "faint"; width: (110 - root.c-name - root.c-jig) * root.share + 5 * root.col-gap; }
+                                if !r.kids: BodyCell { text: r.jig; tone: ink; width: root.c-jig * root.share; }
+                                if !r.kids: BodyCell { text: r.unit; tone: ink; width: root.c-unit * root.share; }
+                                if !r.kids: BodyCell { text: r.count; right: true; tone: ink; width: root.c-count * root.share; }
+                                if !r.kids: BodyCell { text: r.drivers; right: true; tone: ink; width: root.c-driver * root.share; }
+                                if !r.kids: BodyCell { text: r.set; right: true; tone: ink; width: root.c-value * root.share; }
+                                if !r.kids: BodyCell { text: r.hi; right: true; tone: ink; width: root.c-value * root.share; }
+                                if !r.kids: BodyCell { text: r.low; right: true; tone: ink; width: root.c-value * root.share; }
                             }
-                            Rectangle {
-                                y: parent.height - 1px;
-                                height: 1px;
-                                background: Theme.line-soft;
+                            if !r.current: Rectangle {
+                                y: parent.height - 2px;
+                                height: 2px;
+                                background: Theme.surface;
                             }
                         }
                     }
                     if Store.tree.length == 0: Text {
                         height: 4 * Theme.rem;
-                        text: Store.tree-search != "" ? "Nothing matches the search" : "No programs yet · fill in the form and press Save";
+                        text: Store.tree-search != "" ? "Nothing matches the search" : "No programs yet. Fill in the form and press Save";
                         color: Theme.faint;
                         font-size: Theme.t-body;
                         horizontal-alignment: center;
@@ -354,16 +371,16 @@ export component ProgramPage inherits Rectangle {
                 // ---- what is done with the ticked programs
                 bar := Rectangle {
                     property <bool> up: Store.tree-ticked > 0;
-                    height: self.up ? 3.65 * Theme.rem : 0px;
+                    height: self.up ? Theme.control + 1 * Theme.rem : 0px;
                     animate height { duration: Theme.d-move; easing: ease-out; }
-                    border-radius: Theme.r-md;
+                    border-radius: self.height / 2;
                     background: Theme.accent-tint;
                     clip: true;
                     if bar.up: HorizontalLayout {
                         y: 0;
-                        height: 3.65 * Theme.rem;
+                        height: Theme.control + 1 * Theme.rem;
                         padding: 0.5 * Theme.rem;
-                        padding-left: 0.9 * Theme.rem;
+                        padding-left: 1.4 * Theme.rem;
                         spacing: 0.4 * Theme.rem;
                         Text {
                             horizontal-stretch: 1;
@@ -390,13 +407,15 @@ export component ProgramPage inherits Rectangle {
                             }
                         }
                         Btn {
-                            text: "Export";
+                            text: "Export ticked";
+                            kind: "white";
                             clicked => {
                                 Store.tree-export();
                             }
                         }
                         Btn {
                             text: "Copy to";
+                            kind: "white";
                             clicked => {
                                 Store.tree-copy();
                             }
@@ -408,16 +427,24 @@ export component ProgramPage inherits Rectangle {
             Card {
                 width: root.form-w;
                 HorizontalLayout {
-                    spacing: 0.2 * Theme.rem;
+                    height: Theme.control;
+                    spacing: 0.6 * Theme.rem;
                     Text {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         text: Store.prog-sel >= 0 ? "Edit program" : "New program";
                         font-size: Theme.t-title;
-                        font-weight: 600;
+                        font-weight: 700;
                         color: Theme.ink;
                         vertical-alignment: center;
                         overflow: elide;
+                    }
+                    if Store.prog-sel >= 0: Btn {
+                        text: "Duplicate";
+                        kind: "white";
+                        clicked => {
+                            Store.prog-duplicate();
+                        }
                     }
                     if Store.prog-sel >= 0: Btn {
                         text: "Delete";
@@ -426,60 +453,51 @@ export component ProgramPage inherits Rectangle {
                             Store.prog-delete();
                         }
                     }
-                    if Store.prog-sel >= 0: Btn {
-                        text: "Duplicate";
-                        kind: "quiet";
-                        clicked => {
-                            Store.prog-duplicate();
-                        }
-                    }
-                    Btn {
-                        text: Store.prog-sel >= 0 ? "New" : "Clear";
-                        kind: "quiet";
-                        clicked => {
-                            Store.prog-new();
-                        }
-                    }
                 }
-                Row {
-                    label-width: 9.6 * Theme.rem;
+                VerticalLayout {
+                spacing: 0.35 * Theme.rem;
+                FormRow {
+                    tall: root.box-h;
                     label: "BU";
                     bu := NameInput {
                         level: 0;
                         text <=> Store.f-bu;
-                        placeholder: "e.g. CISCO";
+                        height: root.box-h;
                         next => {
                             md.focus-field();
                         }
                     }
                 }
-                Row {
-                    label-width: 9.6 * Theme.rem;
+                FormRow {
+                    tall: root.box-h;
                     label: "Model";
                     md := NameInput {
+                        height: root.box-h;
                         level: 1;
                         text <=> Store.f-model;
                         next => {
-                            drivers.focus-field();
+                            drivers.focus();
                         }
                     }
                 }
-                Row {
-                    label-width: 9.6 * Theme.rem;
+                FormRow {
+                    tall: root.box-h;
                     label: "No. of screwdriver";
-                    drivers := FormCombo {
-                        model: ["1", "2", "3"];
-                        digits: true;
+                    drivers := Choice {
+                        height: root.box-h;
+                        items: ["1", "2", "3", "4"];
                         index <=> Store.f-drivers;
-                        next => {
+                        accepted => {
                             stn.focus();
                         }
                     }
                 }
-                Row {
-                    label-width: 9.6 * Theme.rem;
+                FormRow {
+                    tall: root.box-h;
                     label: "Station";
                     stn := Input {
+                        name: "Station";
+                        height: root.box-h;
                         text <=> Store.f-station;
                         edited(t) => {
                             Store.prog-typed(2);
@@ -490,10 +508,12 @@ export component ProgramPage inherits Rectangle {
                         }
                     }
                 }
-                Row {
-                    label-width: 9.6 * Theme.rem;
+                FormRow {
+                    tall: root.box-h;
                     label: "Jig name";
                     jig := Input {
+                        name: "Jig name";
+                        height: root.box-h;
                         text <=> Store.f-jig;
                         edited(t) => {
                             Store.prog-typed(3);
@@ -503,37 +523,40 @@ export component ProgramPage inherits Rectangle {
                         }
                     }
                 }
-                Row {
-                    label-width: 9.6 * Theme.rem;
+                FormRow {
+                    tall: root.box-h;
                     label: "Torque unit";
                     unit := FormCombo {
+                        height: root.box-h;
                         model: Store.units;
                         index <=> Store.f-unit;
                         next => {
-                            count.focus-field();
+                            count.focus();
                         }
                     }
                 }
-                Row {
-                    label-width: 9.6 * Theme.rem;
+                FormRow {
+                    tall: root.box-h;
                     label: "No. of count";
-                    count := FormCombo {
-                        model: ["1", "2", "3", "4", "5"];
-                        digits: true;
+                    count := Choice {
+                        height: root.box-h;
+                        items: ["1", "2", "3", "4", "5"];
                         index <=> Store.f-count;
-                        next => {
+                        accepted => {
                             t1.focus-first();
                         }
                     }
                 }
+                }
                 // ---- the torque of each screwdriver
                 VerticalLayout {
                     HorizontalLayout {
-                        height: 1.7 * Theme.rem;
+                        height: 1.6 * Theme.rem;
+                        padding-right: 1.1 * Theme.rem;
                         spacing: 0.6 * Theme.rem;
                         Label {
-                            width: 6.6 * Theme.rem;
-                            text: Store.f-drivers == 0 ? "Torque" : "Screwdriver";
+                            width: 10.5 * Theme.rem;
+                            text: "Torque, " + Store.units[Store.f-unit];
                             vertical-alignment: center;
                         }
                         for name in ["Set", "Hi", "Low"]: Label {
@@ -546,6 +569,7 @@ export component ProgramPage inherits Rectangle {
                     }
                     t1 := TorqueRow {
                         slot: 1;
+                        tall: root.box-h;
                         set <=> Store.f-set;
                         hi <=> Store.f-max;
                         low <=> Store.f-low;
@@ -555,6 +579,7 @@ export component ProgramPage inherits Rectangle {
                     }
                     t2 := TorqueRow {
                         slot: 2;
+                        tall: root.box-h;
                         set <=> Store.f-set-2;
                         hi <=> Store.f-max-2;
                         low <=> Store.f-low-2;
@@ -564,9 +589,20 @@ export component ProgramPage inherits Rectangle {
                     }
                     t3 := TorqueRow {
                         slot: 3;
+                        tall: root.box-h;
                         set <=> Store.f-set-3;
                         hi <=> Store.f-max-3;
                         low <=> Store.f-low-3;
+                        next => {
+                            if Store.f-drivers >= 3 { t4.focus-first(); } else { Store.prog-save(); }
+                        }
+                    }
+                    t4 := TorqueRow {
+                        slot: 4;
+                        tall: root.box-h;
+                        set <=> Store.f-set-4;
+                        hi <=> Store.f-max-4;
+                        low <=> Store.f-low-4;
                         next => {
                             Store.prog-save();
                         }
@@ -581,15 +617,16 @@ export component ProgramPage inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 0.6 * Theme.rem;
+                    Rectangle { }
                     Btn {
-                        horizontal-stretch: 1;
                         text: "Save and add another";
+                        kind: "white";
                         clicked => {
                             Store.prog-save-another();
                         }
                     }
                     Btn {
-                        horizontal-stretch: 1;
+                        min-width: 7.5 * Theme.rem;
                         text: "Save";
                         kind: "primary";
                         clicked => {
@@ -598,22 +635,21 @@ export component ProgramPage inherits Rectangle {
                     }
                 }
             }
+            }
         }
     }
     // ---- the names in use, under BU or Model
     if Store.f-hits-level >= 0: Rectangle {
         property <bool> first: Store.f-hits-level == 0;
         x: (self.first ? bu.absolute-position.x : md.absolute-position.x) - root.absolute-position.x;
-        y: (self.first ? bu.absolute-position.y : md.absolute-position.y) - root.absolute-position.y + Theme.control + 4px;
+        y: (self.first ? bu.absolute-position.y : md.absolute-position.y) - root.absolute-position.y + root.box-h + 4px;
         width: self.first ? bu.width : md.width;
         height: min(6.5, Store.f-hits.length) * root.item-h + 0.6 * Theme.rem;
         background: Theme.surface;
         border-radius: Theme.r-md;
-        border-width: 1px;
-        border-color: Theme.line;
-        drop-shadow-blur: 14px;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-color: #17191c2e;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 5px;
+        drop-shadow-color: #1a2e6e40;
         TouchArea { }
         ListView {
             x: 0.3 * Theme.rem;
@@ -630,7 +666,7 @@ export component ProgramPage inherits Rectangle {
             for name[i] in Store.f-hits: Rectangle {
                 height: root.item-h;
                 border-radius: Theme.r-sm;
-                background: i == Store.f-hit ? Theme.accent-tint : hta.has-hover ? Theme.inner : transparent;
+                background: i == Store.f-hit ? Theme.accent-tint : hta.has-hover ? Theme.panel : transparent;
                 Text {
                     x: 0.5 * Theme.rem;
                     width: parent.width - 1 * Theme.rem;

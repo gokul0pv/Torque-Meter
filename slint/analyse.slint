@@ -1,14 +1,20 @@
-// Analyse (engineer): every saved cycle of one program as statistics, three charts and a table.
+// Analyse (engineer): every saved cycle of one program as statistics, charts and a table.
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store } from "store.slint";
-import { Card, Btn, Tile, SearchPick, SearchList, HeadCell, BodyCell, RowLine, Chip, Segmented } from "widgets.slint";
+import { Panel, Card, PageHead, Btn, Tile, SearchPick, SearchList, HeadCell, BodyCell, RowLine, Chip, Segmented, DriverTabs } from "widgets.slint";
 import { Chart } from "chart.slint";
 
+// a control in the middle of a higher row
+component Middle inherits VerticalLayout {
+    alignment: center;
+}
+
 export component AnalysePage inherits Rectangle {
-    // jig and SN have room beside the other columns only in a wider window
     property <bool> wide: root.width > 92 * Theme.rem;
+    // the left chart shows every reading instead of the averages
+    property <bool> every;
     // takes the cursor out of the search box once a station is chosen: the next click there opens the
     // list again with the name selected
     rest := FocusScope {
@@ -16,12 +22,24 @@ export component AnalysePage inherits Rectangle {
         height: 0px;
     }
     VerticalLayout {
-        padding: Theme.pad;
+        padding-left: Theme.pad;
+        padding-right: Theme.pad;
+        padding-bottom: 1.4 * Theme.rem;
         spacing: Theme.gap;
         HorizontalLayout {
-            spacing: 0.6 * Theme.rem;
+            height: 4 * Theme.rem;
+            padding-top: 0.4 * Theme.rem;
+            spacing: 0.7 * Theme.rem;
+            Text {
+                text: "Analyse";
+                font-size: Theme.t-page;
+                font-weight: 700;
+                color: Theme.ink;
+                vertical-alignment: center;
+            }
             pick := SearchPick {
-                width: (Store.a-drivers.length > 0 && !root.wide ? 21 : 30) * Theme.rem;
+                label: "Program";
+                width: (root.wide ? 28 : 19) * Theme.rem;
                 text <=> Store.a-text;
                 open: Store.a-open;
                 focused => {
@@ -36,12 +54,15 @@ export component AnalysePage inherits Rectangle {
                     rest.focus();
                 }
             }
-            if Store.a-drivers.length > 0: Segmented {
-                items: Store.a-drivers;
-                index: Store.a-driver;
-                tight: !root.wide;
-                picked(i) => {
-                    Store.a-pick-driver(i);
+            if Store.a-drivers.length > 0: Middle {
+                DriverTabs {
+                    short: self.items.length > 2 && Theme.win-width < 1700px;
+                    items: Store.a-drivers;
+                    index: Store.a-driver;
+                    tight: !root.wide;
+                    picked(i) => {
+                        Store.a-pick-driver(i);
+                    }
                 }
             }
             Text {
@@ -54,35 +75,31 @@ export component AnalysePage inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            Btn {
+            Middle { Btn {
                 text: "Data folder";
                 clicked => {
                     Store.open-data();
                 }
-            }
-            Btn {
+            } }
+            Middle { Btn {
                 text: "XML folder";
                 clicked => {
                     Store.open-xml();
                 }
-            }
-            Btn {
+            } }
+            Middle { Btn {
                 text: "Export CSV";
                 kind: "primary";
                 enabled: Store.history.length > 0;
                 clicked => {
                     Store.export-csv();
                 }
-            }
+            } }
         }
-        Rectangle {
-            height: 4.4 * Theme.rem;
-            background: Theme.surface;
-            border-radius: Theme.r-lg;
-            border-width: 1px;
-            border-color: Theme.line-soft;
+        Panel {
+            height: 4.9 * Theme.rem;
             HorizontalLayout {
-                padding-left: 1.3 * Theme.rem;
+                padding-left: 1.6 * Theme.rem;
                 padding-right: 0.6 * Theme.rem;
                 spacing: 0.6 * Theme.rem;
                 for s in Store.a-stats: Tile {
@@ -97,27 +114,45 @@ export component AnalysePage inherits Rectangle {
             spacing: Theme.gap;
             vertical-stretch: 13;
             preferred-height: 0px;
-            min-height: 12.5 * Theme.rem;
+            min-height: 14 * Theme.rem;
             Card {
-                title: "Average of each cycle";
-                horizontal-stretch: 13;
+                horizontal-stretch: 23;
                 preferred-width: 0px;
-                Chart {
-                    chart-id: "a-trend";
-                    data: Store.ch-a-trend;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.every ? "Every reading, last 60 cycles" : "Average of each cycle";
+                        font-size: Theme.t-title;
+                        font-weight: 700;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Segmented {
+                        items: [{ text: "Averages" }, { text: "Every reading" }];
+                        index: root.every ? 1 : 0;
+                        tight: !root.wide;
+                        picked(i) => {
+                            root.every = i == 1;
+                        }
+                    }
                 }
-            }
-            Card {
-                title: "Every reading, last 60 cycles";
-                horizontal-stretch: 13;
-                preferred-width: 0px;
-                Chart {
-                    chart-id: "a-read";
-                    data: Store.ch-a-read;
+                Rectangle {
+                    vertical-stretch: 1;
+                    // both are there, so changing over needs no new drawing
+                    for d[i] in [Store.ch-a-trend, Store.ch-a-read]: Chart {
+                        visible: root.every == (i == 1);
+                        width: parent.width;
+                        height: parent.height;
+                        chart-id: i == 0 ? "a-trend" : "a-read";
+                        data: d;
+                    }
                 }
             }
             Card {
                 title: "Spread of the readings";
+                tall-head: true;
                 horizontal-stretch: 10;
                 preferred-width: 0px;
                 Chart {
@@ -137,14 +172,13 @@ export component AnalysePage inherits Rectangle {
                     HorizontalLayout {
                         padding-right: 1 * Theme.rem;
                         spacing: 0.7 * Theme.rem;
-                        HeadCell { text: "Date and time"; width: 10.2 * Theme.rem; }
-                        HeadCell { text: "Program"; horizontal-stretch: 20; }
-                        for n in ["1st", "2nd", "3rd", "4th", "5th"]: HeadCell { text: n; right: true; width: 3.2 * Theme.rem; }
-                        HeadCell { text: "Average"; right: true; width: 3.9 * Theme.rem; }
+                        HeadCell { text: "Date and time"; width: 11.6 * Theme.rem; }
+                        HeadCell { text: "SN"; horizontal-stretch: 20; }
+                        HeadCell { text: "Jig"; horizontal-stretch: 14; }
+                        for n in ["1st", "2nd", "3rd", "4th", "5th"]: HeadCell { text: n; right: true; width: 3.6 * Theme.rem; }
+                        HeadCell { text: "Average"; right: true; width: 4.2 * Theme.rem; }
                         HeadCell { text: "Unit"; width: 3.4 * Theme.rem; }
-                        HeadCell { text: "Status"; width: 3.2 * Theme.rem; }
-                        if root.wide: HeadCell { text: "Jig"; horizontal-stretch: 8; }
-                        if root.wide: HeadCell { text: "SN"; horizontal-stretch: 20; }
+                        HeadCell { text: "Result"; horizontal-alignment: center; width: 4.9 * Theme.rem; }
                         HeadCell { text: "XML file"; horizontal-stretch: 13; }
                     }
                 }
@@ -154,25 +188,25 @@ export component AnalysePage inherits Rectangle {
                         width: parent.width;
                         height: parent.height;
                         for r in Store.history: RowLine {
-                            height: 2.3 * Theme.rem;
+                            height: 2.8 * Theme.rem;
                             HorizontalLayout {
                                 padding-right: 1 * Theme.rem;
                                 spacing: 0.7 * Theme.rem;
-                                BodyCell { text: r.time; width: 10.2 * Theme.rem; }
-                                BodyCell { text: r.program; horizontal-stretch: 20; }
-                                for v in r.values: BodyCell { text: v; right: true; width: 3.2 * Theme.rem; }
-                                BodyCell { text: r.ave; right: true; strong: true; width: 3.9 * Theme.rem; }
+                                BodyCell { text: r.time; width: 11.6 * Theme.rem; }
+                                BodyCell { text: r.sns; horizontal-stretch: 20; }
+                                BodyCell { text: r.jig; horizontal-stretch: 14; }
+                                for v in r.values: BodyCell { text: v; right: true; width: 3.6 * Theme.rem; }
+                                BodyCell { text: r.ave; right: true; strong: true; width: 4.2 * Theme.rem; }
                                 BodyCell { text: r.unit; tone: "faint"; width: 3.4 * Theme.rem; }
                                 VerticalLayout {
-                                    width: 3.2 * Theme.rem;
+                                    width: 4.9 * Theme.rem;
                                     alignment: center;
                                     Chip {
+                                        solid: true;
                                         text: r.status;
                                         tone: r.ok ? "ok" : "ng";
                                     }
                                 }
-                                if root.wide: BodyCell { text: r.jig; horizontal-stretch: 8; }
-                                if root.wide: BodyCell { text: r.sns; horizontal-stretch: 20; }
                                 BodyCell { text: r.xml; tone: "faint"; horizontal-stretch: 13; }
                             }
                         }

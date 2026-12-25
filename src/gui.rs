@@ -75,6 +75,31 @@ fn ago(t: Instant) -> String {
     }
 }
 
+/// The dialogs of Windows that ask for a file or a folder. In the tests nobody could answer them: there
+/// the answer waits here before the click.
+mod ask {
+    use rfd::FileDialog;
+    use std::path::PathBuf;
+
+    #[cfg(not(test))]
+    pub fn save(d: FileDialog) -> Option<PathBuf> { d.save_file() }
+    #[cfg(not(test))]
+    pub fn open(d: FileDialog) -> Option<PathBuf> { d.pick_file() }
+    #[cfg(not(test))]
+    pub fn folder(d: FileDialog) -> Option<PathBuf> { d.pick_folder() }
+
+    #[cfg(test)]
+    thread_local! {
+        pub static ANSWER: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
+    }
+    #[cfg(test)]
+    pub fn save(_: FileDialog) -> Option<PathBuf> { ANSWER.take().expect("a file dialog nobody expected") }
+    #[cfg(test)]
+    pub use save as open;
+    #[cfg(test)]
+    pub use save as folder;
+}
+
 pub fn message_box(title: &str, text: &str) {
     let _ = rfd::MessageDialog::new().set_title(title).set_description(text).set_level(rfd::MessageLevel::Error).show();
 }
@@ -83,7 +108,6 @@ fn to_chart(sc: Scene) -> ChartData {
     let band = sc.band;
     ChartData {
         grid: ss(sc.grid),
-        fill: ss(sc.fill),
         band: band.is_some(),
         band_x: band.map(|b| b[0]).unwrap_or(0.0),
         band_y: band.map(|b| b[1]).unwrap_or(0.0),
@@ -192,6 +216,9 @@ pub struct State {
     shown: Shown,
     /// the cycle at the right end of Live's chart: station and time
     trend_last: Option<(String, DateTime<Local>)>,
+    /// the screwdriver whose chart was asked for by hand; the next counted reading and another
+    /// station go back to the one being measured
+    trend_pick: Option<usize>,
     // screens
     /// width and height of each chart, and the rem they were told with
     sizes: HashMap<String, (f32, f32, f32)>,
@@ -580,6 +607,7 @@ impl State {
         let v = in_unit(v, self.cfg.meter_unit, p.unit);
         let t = p.torque(self.cycle.driver());
         let out = self.cycle.push(v);
+        self.trend_pick = None;
         self.note_read(shown_unit, "Counted", "c");
         self.lamp = if judge(v, t.low, t.max) { "ok".into() } else { "ng".into() };
         match out {
@@ -805,7 +833,7 @@ impl State {
     fn sn_boxes(&self) -> Vec<String> {
         let Some(ui) = self.ui() else { return self.sns.clone() };
         let st = ui.global::<Store>();
-        let all = [st.get_sn_text_1(), st.get_sn_text_2(), st.get_sn_text_3()];
+        let all = [st.get_sn_text_1(), st.get_sn_text_2(), st.get_sn_text_3(), st.get_sn_text_4()];
         all.iter().take(self.sn_need()).map(|t| t.to_string()).collect()
     }
 
@@ -815,7 +843,8 @@ impl State {
         match i {
             0 => st.set_sn_text_1(ss(text)),
             1 => st.set_sn_text_2(ss(text)),
-            _ => st.set_sn_text_3(ss(text)),
+            2 => st.set_sn_text_3(ss(text)),
+            _ => st.set_sn_text_4(ss(text)),
         }
     }
 
@@ -828,6 +857,7 @@ impl State {
         st.set_sn_taken_1(taken(0));
         st.set_sn_taken_2(taken(1));
         st.set_sn_taken_3(taken(2));
+        st.set_sn_taken_4(taken(3));
     }
 
     /// All SNs are in: each box shows its SN as it is kept (typed without Enter it may have spaces).
@@ -1028,6 +1058,7 @@ impl State {
             self.cycle_prog = new.clone();
             self.cycle = Cycle::new(new.as_ref().map_or(1, |p| p.count as usize), new.as_ref().map(Program::torques).unwrap_or_default());
             self.judged = 0;
+            self.trend_pick = None;
             self.lamp.clear();
             // a reading still held back was made for the station before this one
             if let Some(held) = self.pending.take() {
@@ -1181,12 +1212,12 @@ impl State {
         let d = self.cycle.driver();
         let n = self.cycle.of(d).len();
         let left = (p.count as usize).saturating_sub(n);
-        let to_go = format!("{} more reading{} to go", left, if left == 1 { "" } else { "s" });
+        let to_go = format!("{} more to go", left);
         let text = match d.checked_sub(1).and_then(|before| self.cycle.check(before)) {
             _ if one => to_go,
             // the last one is just done: its result, and which one to take now
             Some(c) if n == 0 => format!("Screwdriver {} is {}. Now screwdriver {}", d, if c.ok() { "OK" } else { "NG" }, d + 1),
-            _ => format!("Screwdriver {}: {}", d + 1, to_go),
+            _ => format!("Screwdriver {}:\n{}", d + 1, to_go),
         };
         (format!("{} of {}", n, p.count), "run", text, String::new())
     }
@@ -1208,6 +1239,8 @@ impl State {
         st.set_stage_tone(ss(stage_tone));
         st.set_status_text(ss(text));
         st.set_status_tone(ss(tone));
+        let (n, all) = (self.cycle.values.len(), p.map_or(0, |p| p.count as usize * p.screwdrivers() as usize));
+        st.set_cycle_count(ss(if all > 0 { format!("{} of {} reading{}", n, all, if all == 1 { "" } else { "s" }) } else { String::new() }));
         self.show_note();
         st.set_can_undo(self.cycle.running());
         st.set_can_reset(!self.cycle.values.is_empty());
@@ -1329,14 +1362,17 @@ impl State {
         }));
     }
 
-    /// The small print: what became of the finished cycle, or the shift the next one will count in.
+    /// The small print: what became of the finished cycle; and the clock with the shift the next one
+    /// will count in.
     fn show_note(&self) {
         let Some(ui) = self.ui() else { return };
-        ui.global::<Store>().set_status_detail(ss(if self.cycle.done.is_some() {
-            self.detail.clone()
-        } else {
-            format!("Shift {}{}", self.cfg.shift.at(Local::now()).0, if self.cfg.shift.manual { " · set by hand" } else { "" })
-        }));
+        let st = ui.global::<Store>();
+        st.set_status_detail(ss(if self.cycle.done.is_some() { self.detail.as_str() } else { "" }));
+        let now = Local::now();
+        st.set_clock_date(ss(now.format("%-d %b %Y").to_string()));
+        st.set_clock_time(ss(now.format("%H:%M").to_string()));
+        st.set_shift_now(ss(self.cfg.shift.at(now).0));
+        st.set_shift_by_hand(self.cfg.shift.manual);
     }
 
     /// Today's cycles of this program, and the XML files when something is wrong.
@@ -1374,9 +1410,9 @@ impl State {
         // the size chart.slint draws the labels in
         let font = ui.global::<Theme>().get_t_chart();
         let note = if p.is_some() { "No finished cycles yet" } else { "Pick a station to see its last cycles" };
-        st.set_trend_title(ss(p.map(|p| format!("Last {} cycles of {}", LIVE_CYCLES, p.station)).unwrap_or_else(|| format!("Last {} cycles", LIVE_CYCLES))));
         let need = self.sn_need();
-        // one chart for each screwdriver: they have their own torque
+        let (w, h) = self.size("trend");
+        // one chart for each screwdriver: they have their own torque. The page shows one of them
         let trends: Vec<TrendData> = (0..need)
             .map(|d| {
                 let own: Vec<(&Record, Check)> = last.iter().filter_map(|r| r.check(d).map(|c| (*r, c))).collect();
@@ -1384,12 +1420,10 @@ impl State {
                 let aves: Vec<f64> = own.iter().map(|(r, c)| p.map_or(c.ave, |p| in_unit(c.ave, r.unit, p.unit))).collect();
                 let oks: Vec<bool> = own.iter().map(|(r, c)| check_ok(r, c)).collect();
                 let times: Vec<DateTime<Local>> = own.iter().map(|(r, _)| r.time).collect();
-                let (w, h) = self.size(&format!("trend-{}", d));
                 let sc = charts::live(w, h, font, &aves, &oks, &times, p.map(|p| limits(p.torque(d))), note);
                 TrendData {
                     title: ss(if need > 1 { format!("Screwdriver {}", d + 1) } else { String::new() }),
                     step: sc.step,
-                    right: sc.right,
                     base: to_chart(sc.base),
                     run: to_chart(sc.run),
                 }
@@ -1403,12 +1437,28 @@ impl State {
         } else {
             st.set_trends(model(trends));
         }
+        let tabs = if need > 1 { need } else { 0 };
+        if st.get_trend_tabs().row_count() != tabs {
+            st.set_trend_tabs(model((1..=tabs).map(|i| SegItem { text: ss(format!("Screwdriver {}", i)) }).collect()));
+        }
+        self.show_trend_driver();
         st.set_trend_any(!last.is_empty());
         // one more cycle of the same station: the chart steps to the left
         if matches!((&self.trend_last, &newest), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1) {
             st.set_trend_added(st.get_trend_added() + 1);
         }
         self.trend_last = newest;
+    }
+
+    /// Which screwdriver's chart shows: the one picked by hand, else the one the last value is of.
+    fn show_trend_driver(&self) {
+        let Some(ui) = self.ui() else { return };
+        ui.global::<Store>().set_trend_driver(self.trend_pick.unwrap_or(self.judged).min(self.sn_need() - 1) as i32);
+    }
+
+    fn trend_pick(&mut self, i: i32) {
+        self.trend_pick = Some(i.max(0) as usize);
+        self.show_trend_driver();
     }
 
     // ------------------------------------------------------------------ Analyse
@@ -1433,7 +1483,7 @@ impl State {
         // as many as the program has now, or its cycles had
         let drivers = prog.map_or(1, |p| p.screwdrivers() as usize).max(recs.iter().map(|r| 1 + r.more.len()).max().unwrap_or(1));
         let d = self.a_driver.min(drivers - 1);
-        st.set_a_drivers(model(if drivers > 1 { (1..=drivers).map(|i| SegItem { text: ss(format!("Screwdriver {}", i)), locked: false }).collect() } else { Vec::new() }));
+        st.set_a_drivers(model(if drivers > 1 { (1..=drivers).map(|i| SegItem { text: ss(format!("Screwdriver {}", i)) }).collect() } else { Vec::new() }));
         st.set_a_driver(d as i32);
         let recs: Vec<(&Record, Check)> = recs.into_iter().filter_map(|r| r.check(d).map(|c| (r, c))).collect();
         let lim = prog.map(|p| p.torque(d)).or_else(|| recs.last().map(|(_, c)| c.torque)).map(limits);
@@ -1457,9 +1507,9 @@ impl State {
             fact("Cycles", recs.len().to_string(), ""),
             fact("OK", ok.to_string(), if ok > 0 { "ok" } else { "" }),
             fact("NG", ng.to_string(), if ng > 0 { "ng" } else { "" }),
-            fact("OK %", if recs.is_empty() { "—".into() } else { format!("{:.1}", ok as f64 * 100.0 / recs.len() as f64) }, ""),
-            fact("Mean average", num(sa.mean, sa.n), ""),
-            fact("σ of readings", if s.n > 1 { format!("{:.3}", s.sd) } else { "—".into() }, ""),
+            fact("OK share", if recs.is_empty() { "—".into() } else { format!("{:.1} %", ok as f64 * 100.0 / recs.len() as f64) }, ""),
+            fact("Mean", num(sa.mean, sa.n), ""),
+            fact("Std. deviation", if s.n > 1 { format!("{:.3}", s.sd) } else { "—".into() }, ""),
             fact("Cp", opt(s.cp), ""),
             fact("Cpk", opt(s.cpk), cpk_tone),
             fact("Lowest", num(s.min, s.n), ""),
@@ -1469,21 +1519,25 @@ impl State {
             Some(u) => format!("{} readings · values in {}", readings.len(), u.label()),
             None => "No program yet".into(),
         }));
+        let font = ui.global::<Theme>().get_t_chart();
+        let times: Vec<DateTime<Local>> = recs.iter().map(|(r, _)| r.time).collect();
         let from = recs.len().saturating_sub(300);
         let (w, h) = self.size("a-trend");
         st.set_ch_a_trend(to_chart(charts::trend(
             w,
             h,
+            font,
             &aves[from..],
             &recs[from..].iter().map(|(r, c)| check_ok(r, c)).collect::<Vec<_>>(),
+            &times[from..],
             lim,
             "No cycles for this program yet",
         )));
         let (w, h) = self.size("a-read");
-        st.set_ch_a_read(to_chart(charts::readings(w, h, &in_unit[recs.len().saturating_sub(60)..], lim)));
+        st.set_ch_a_read(to_chart(charts::readings(w, h, font, &in_unit[recs.len().saturating_sub(60)..], &times[recs.len().saturating_sub(60)..], lim)));
         let start = readings.len().saturating_sub(500);
         let (w, h) = self.size("a-hist");
-        st.set_ch_a_hist(to_chart(charts::histogram(w, h, &readings[start..], lim)));
+        st.set_ch_a_hist(to_chart(charts::histogram(w, h, font, &readings[start..], lim)));
         let rows: Vec<HistRow> = recs
             .iter()
             .rev()
@@ -1561,7 +1615,7 @@ impl State {
             return;
         }
         let name = format!("{}{}_{}.csv", xmlout::safe_name(&key.replace(" · ", "_")), tag, Local::now().format("%Y%m%d_%H%M"));
-        let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(&name).save_file() else { return };
+        let Some(path) = ask::save(rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(&name)) else { return };
         self.save_csv(&path, key, n);
     }
 
@@ -1661,7 +1715,7 @@ impl State {
         let hidden = self.ticked.iter().filter(|i| !visible.contains(i)).count();
         st.set_tree_ticked_text(ss(format!("{} ticked{}", self.ticked.len(), if hidden > 0 { format!(" · {} not shown", hidden) } else { String::new() })));
         let shown = if searching { format!(" · {} shown", visible.len()) } else { String::new() };
-        st.set_tree_title(ss(format!("Programs · {} saved{}", self.programs.len(), shown)));
+        st.set_tree_title(ss(format!("{} program{} saved{}", self.programs.len(), if self.programs.len() == 1 { "" } else { "s" }, shown)));
     }
 
     /// The programs under a tree row (only those the search shows).
@@ -1831,13 +1885,15 @@ impl State {
 
     /// `to`: the file, or None to ask for it.
     fn tree_export_to(&mut self, to: Option<PathBuf>) {
+        // the ticked ones, or all when none is ticked
         let ids = self.ticked_list();
-        if ids.is_empty() {
+        let list: Vec<Program> = if ids.is_empty() { self.programs.clone() } else { ids.iter().map(|&i| self.programs[i].clone()).collect() };
+        if list.is_empty() {
+            self.prog_note("There are no programs to export", "wait");
             return;
         }
-        let list: Vec<Program> = ids.iter().map(|&i| self.programs[i].clone()).collect();
         let name = format!("programs_{}.json", Local::now().format("%Y%m%d_%H%M"));
-        let Some(path) = to.or_else(|| rfd::FileDialog::new().add_filter("Programs", &["json"]).set_file_name(&name).save_file()) else { return };
+        let Some(path) = to.or_else(|| ask::save(rfd::FileDialog::new().add_filter("Programs", &["json"]).set_file_name(&name))) else { return };
         match programs::save_file(&path, &list) {
             Ok(()) => self.prog_note(&format!("Exported {} program{} to {}", list.len(), if list.len() == 1 { "" } else { "s" }, path.display()), "ok"),
             Err(e) => self.prog_note(&format!("Export failed: {}", e), "ng"),
@@ -1850,7 +1906,7 @@ impl State {
 
     /// `from`: the file, or None to ask for it.
     fn tree_import_from(&mut self, from: Option<PathBuf>) {
-        let Some(path) = from.or_else(|| rfd::FileDialog::new().add_filter("Programs", &["json"]).pick_file()) else { return };
+        let Some(path) = from.or_else(|| ask::open(rfd::FileDialog::new().add_filter("Programs", &["json"]))) else { return };
         let (incoming, mut bad) = match programs::load_counted(&path) {
             Ok(l) => l,
             Err(e) => {
@@ -1909,6 +1965,7 @@ impl State {
                 [st.get_f_set(), st.get_f_max(), st.get_f_low()],
                 [st.get_f_set_2(), st.get_f_max_2(), st.get_f_low_2()],
                 [st.get_f_set_3(), st.get_f_max_3(), st.get_f_low_3()],
+                [st.get_f_set_4(), st.get_f_max_4(), st.get_f_low_4()],
             ].into_iter().take(st.get_f_drivers().max(0) as usize + 1).map(|t| t.map(String::from)).collect(),
             count: st.get_f_count(),
             drivers: st.get_f_drivers(),
@@ -1935,6 +1992,9 @@ impl State {
         st.set_f_set_3(text(2, 0));
         st.set_f_max_3(text(2, 1));
         st.set_f_low_3(text(2, 2));
+        st.set_f_set_4(text(3, 0));
+        st.set_f_max_4(text(3, 1));
+        st.set_f_low_4(text(3, 2));
         st.set_f_count(f.count);
         st.set_f_drivers(f.drivers);
         self.prog_hits(-1);
@@ -2493,7 +2553,7 @@ impl State {
         if self.cfg.xml().is_dir() {
             dlg = dlg.set_directory(self.cfg.xml());
         }
-        let Some(path) = to.or_else(|| dlg.save_file()) else {
+        let Some(path) = to.or_else(|| ask::save(dlg)) else {
             self.x_note("Not saved · no file chosen", "wait");
             return;
         };
@@ -2681,7 +2741,7 @@ impl State {
         if Path::new(current.as_str()).is_dir() {
             dlg = dlg.set_directory(current.as_str());
         }
-        if let Some(dir) = dlg.pick_folder() {
+        if let Some(dir) = ask::folder(dlg) {
             let text = ss(dir.to_string_lossy());
             if xml { st.set_s_xml(text) } else { st.set_s_data(text) }
         }
@@ -2809,6 +2869,7 @@ fn ok_text(o: &Outcome) -> String {
     match o.checks.as_slice() {
         [c] if c.values.len() == 1 => "The reading is inside the limits".into(),
         [c] => format!("All {} readings are inside the limits", c.values.len()),
+        [_, _] => "Both screwdrivers are inside their limits".into(),
         all => format!("All {} screwdrivers are inside their limits", all.len()),
     }
 }
@@ -2819,8 +2880,9 @@ pub(crate) fn ng_reason(o: &Outcome) -> String {
     match bad.as_slice() {
         [(_, c)] if o.checks.len() == 1 => check_reason(c),
         [(i, c)] => format!("Screwdriver {}: {}", i + 1, check_reason(c)),
-        all if all.len() > 2 => format!("All {} screwdrivers are NG", all.len()),
-        all => format!("Screwdrivers {} are NG", all.iter().map(|(i, _)| (i + 1).to_string()).collect::<Vec<_>>().join(" and ")),
+        all if all.len() > 2 && all.len() == o.checks.len() => format!("All {} screwdrivers are NG", all.len()),
+        [first @ .., last] => format!("Screwdrivers {} and {} are NG", first.iter().map(|(i, _)| (i + 1).to_string()).collect::<Vec<_>>().join(", "), last.0 + 1),
+        [] => String::new(),
     }
 }
 
@@ -2954,6 +3016,7 @@ fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
         frames: 0,
         shown: Shown::default(),
         trend_last: None,
+        trend_pick: None,
         sizes: HashMap::new(),
         raw: VecDeque::new(),
         raw_dirty: false,
@@ -3027,6 +3090,7 @@ fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
     on!(on_copy_do, |s| s.copy_do());
     on!(on_reset_cycle, |s| s.reset_cycle());
     on!(on_undo_box, |s| s.undo_box());
+    on!(on_trend_pick, |s, i| s.trend_pick(i));
     on!(on_chart_size, |s, id, w, h| s.chart_size(id.as_str(), w, h));
     on!(on_prog_select, |s, i| s.prog_select(i));
     on!(on_prog_new, |s| s.prog_new_ask());
@@ -3091,6 +3155,20 @@ fn build(ui: &App, cfg: Settings) -> (Shared, Option<String>) {
     (shared, load_error)
 }
 
+/// Twenty times a second: a page that just opened is filled, and what came from the meter is worked off.
+fn beat(shared: &Shared, page: String, last_page: &RefCell<String>) {
+    let changed = *last_page.borrow() != page;
+    if changed {
+        *last_page.borrow_mut() = page;
+    }
+    with(shared, move |s| {
+        if changed {
+            s.page_opened();
+        }
+        s.tick();
+    });
+}
+
 pub fn run(force_demo: bool) -> Result<(), String> {
     let ui = App::new().map_err(|e| e.to_string())?;
     let mut cfg = Settings::load();
@@ -3108,16 +3186,7 @@ pub fn run(force_demo: bool) -> Result<(), String> {
         let timer = Timer::default();
         timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
             let page = weak.upgrade().map(|u| u.global::<Store>().get_page().to_string()).unwrap_or_default();
-            let changed = *last_page.borrow() != page;
-            if changed {
-                *last_page.borrow_mut() = page;
-            }
-            with(&sh, move |s| {
-                if changed {
-                    s.page_opened();
-                }
-                s.tick();
-            });
+            beat(&sh, page, &last_page);
         });
         // keep the timer alive for the whole run
         std::mem::forget(timer);

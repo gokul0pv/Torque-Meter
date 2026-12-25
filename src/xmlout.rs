@@ -25,7 +25,7 @@ pub fn num(v: f64) -> String {
 }
 
 pub fn fields(p: &Program, o: &Outcome, device: &str, sns: &[String]) -> Vec<(String, String)> {
-    // all three SN elements are always there; those the station does not use stay empty
+    // every SN element is always there; those the station does not use stay empty
     let sn = |i: usize| sns.get(i).filter(|_| i < p.screwdrivers() as usize).cloned().unwrap_or_default();
     let mut f: Vec<(String, String)> = vec![
         ("BU".into(), p.bu.clone()),
@@ -57,20 +57,33 @@ pub fn fields(p: &Program, o: &Outcome, device: &str, sns: &[String]) -> Vec<(St
     f.push(("Shift_Date".into(), o.shift_date.clone()));
     f.push(("Date_Time".into(), o.time.format("%Y-%m-%d %H:%M:%S").to_string()));
     f.push(("Device".into(), device.into()));
-    // screwdrivers 2 and 3 come after everything version 1.2 wrote: a reader of those files finds
-    // each element where it was. Always there, empty where the station does not use them
-    for d in 1..MAX_DRIVERS as usize {
+    // what a version added comes after everything the one before it wrote: a reader of those files
+    // finds each element where it was. Always there, empty where the station does not use them.
+    // 1.3 added the torque of screwdrivers 2 and 3
+    let torque = |f: &mut Vec<(String, String)>, d: usize| {
         let tail = format!("_{}", d + 1);
         let t = o.checks.get(d).map(|c| c.torque);
         for (name, v) in [("Set_Torque", t.map(|t| t.set)), ("Hi_Torque", t.map(|t| t.max)), ("Low_Torque", t.map(|t| t.low))] {
             f.push((format!("{}{}", name, tail), v.map(num).unwrap_or_default()));
         }
-        readings(&mut f, d, &tail);
-    }
+        readings(f, d, &tail);
+    };
     // Status is the whole cycle's, these are each screwdriver's own
-    for d in 0..MAX_DRIVERS as usize {
+    let status = |f: &mut Vec<(String, String)>, d: usize| {
         let word = o.checks.get(d).map(|c| if c.ok() { "OK" } else { "NG" }).unwrap_or("");
         f.push((if d == 0 { "Screwdriver_Status".into() } else { format!("Screwdriver_Status_{}", d + 1) }, word.into()));
+    };
+    for d in 1..3 {
+        torque(&mut f, d);
+    }
+    for d in 0..3 {
+        status(&mut f, d);
+    }
+    // 1.4 added screwdriver 4
+    for d in 3..MAX_DRIVERS as usize {
+        f.push((format!("Screwdriver_SN_{}", d + 1), sn(d)));
+        torque(&mut f, d);
+        status(&mut f, d);
     }
     f
 }
@@ -375,7 +388,8 @@ mod tests {
             "<Device>KTM-150</Device>\r\n",
             "<Set_Torque_2></Set_Torque_2>\r\n<Hi_Torque_2></Hi_Torque_2>\r\n<Low_Torque_2></Low_Torque_2>\r\n<Torque_1st_2></Torque_1st_2>\r\n<Torque_2nd_2></Torque_2nd_2>\r\n<Torque_3rd_2></Torque_3rd_2>\r\n<Torque_4th_2></Torque_4th_2>\r\n<Torque_5th_2></Torque_5th_2>\r\n<Average_Torque_2></Average_Torque_2>\r\n",
             "<Set_Torque_3></Set_Torque_3>\r\n<Hi_Torque_3></Hi_Torque_3>\r\n<Low_Torque_3></Low_Torque_3>\r\n<Torque_1st_3></Torque_1st_3>\r\n<Torque_2nd_3></Torque_2nd_3>\r\n<Torque_3rd_3></Torque_3rd_3>\r\n<Torque_4th_3></Torque_4th_3>\r\n<Torque_5th_3></Torque_5th_3>\r\n<Average_Torque_3></Average_Torque_3>\r\n",
-            "<Screwdriver_Status>OK</Screwdriver_Status>\r\n<Screwdriver_Status_2></Screwdriver_Status_2>\r\n<Screwdriver_Status_3></Screwdriver_Status_3>\r\n</LogEntry>");
+            "<Screwdriver_Status>OK</Screwdriver_Status>\r\n<Screwdriver_Status_2></Screwdriver_Status_2>\r\n<Screwdriver_Status_3></Screwdriver_Status_3>\r\n",
+            "<Screwdriver_SN_4></Screwdriver_SN_4>\r\n<Set_Torque_4></Set_Torque_4>\r\n<Hi_Torque_4></Hi_Torque_4>\r\n<Low_Torque_4></Low_Torque_4>\r\n<Torque_1st_4></Torque_1st_4>\r\n<Torque_2nd_4></Torque_2nd_4>\r\n<Torque_3rd_4></Torque_3rd_4>\r\n<Torque_4th_4></Torque_4th_4>\r\n<Torque_5th_4></Torque_5th_4>\r\n<Average_Torque_4></Average_Torque_4>\r\n<Screwdriver_Status_4></Screwdriver_Status_4>\r\n</LogEntry>");
         assert_eq!(document(&f), format!("<LogEntries>\r\n{}\r\n</LogEntries>", one));
         assert_eq!(station_file(&p), "ST 2.xml");
         let long = Program { station: "MARIPOSA_CPU_&_POWER_PVBA_SCREWING -07".into(), ..p.clone() };
@@ -404,15 +418,15 @@ mod tests {
     }
 
     #[test]
-    fn one_two_and_three_screwdrivers() {
+    fn one_to_four_screwdrivers() {
         let time = chrono::Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
         // the second screwdriver is outside its own limits, though inside those of the first
-        let torques = [Torque { set: 8.0, max: 9.0, low: 7.0 }, Torque { set: 12.0, max: 13.0, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 }];
-        let checks: Vec<Check> = torques.iter().zip([8.0, 8.5, 4.2]).map(|(t, v)| Check::new(*t, &[v])).collect();
-        let sns: Vec<String> = vec!["A&1".into(), "B2".into(), "C3".into()];
+        let torques = [Torque { set: 8.0, max: 9.0, low: 7.0 }, Torque { set: 12.0, max: 13.0, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 }, Torque { set: 20.0, max: 21.0, low: 19.0 }];
+        let checks: Vec<Check> = torques.iter().zip([8.0, 8.5, 4.2, 20.5]).map(|(t, v)| Check::new(*t, &[v])).collect();
+        let sns: Vec<String> = vec!["A&1".into(), "B2".into(), "C3".into(), "D4".into()];
         let tail = |a: &str, b: &str, c: &str, n: u32| format!(
             "<Station>ST1</Station>\r\n<Jig_Name>J&lt;1&gt;</Jig_Name>\r\n<No_of_Screwdriver>{n}</No_of_Screwdriver>\r\n<Screwdriver_SN>{a}</Screwdriver_SN>\r\n<Screwdriver_SN_2>{b}</Screwdriver_SN_2>\r\n<Screwdriver_SN_3>{c}</Screwdriver_SN_3>\r\n<Torque_Unit>");
-        for (n, want) in [(1, tail("A&amp;1", "", "", 1)), (2, tail("A&amp;1", "B2", "", 2)), (3, tail("A&amp;1", "B2", "C3", 3))] {
+        for (n, want) in [(1, tail("A&amp;1", "", "", 1)), (2, tail("A&amp;1", "B2", "", 2)), (3, tail("A&amp;1", "B2", "C3", 3)), (4, tail("A&amp;1", "B2", "C3", 4))] {
             let p = Program { bu: "B".into(), model: "M".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, more: torques[1..n as usize].to_vec(), count: 1, jig: "J<1>".into(), drivers: n };
             let o = Outcome { checks: checks[..n as usize].to_vec(), ok: n == 1, time, shift: "A".into(), shift_date: "2026-12-11".into() };
             // as many SNs as screwdrivers, and more than that: only the station's own are written
@@ -430,6 +444,10 @@ mod tests {
                 has("Screwdriver_Status", "OK", 1);
                 has("Screwdriver_Status_2", "NG", 2);
                 has("Screwdriver_Status_3", "OK", 3);
+                has("Screwdriver_SN_4", "D4", 4);
+                has("Low_Torque_4", "19.00", 4);
+                has("Torque_1st_4", "20.50", 4);
+                has("Screwdriver_Status_4", "OK", 4);
             }
         }
     }

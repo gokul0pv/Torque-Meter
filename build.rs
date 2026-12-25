@@ -33,7 +33,9 @@ fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=assets/app.ico");
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-light".into());
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent-light".into())
+        // the tests find the buttons and boxes by it; the release does not carry it
+        .with_debug_info(env::var("PROFILE").as_deref() != Ok("release"));
     slint_build::compile_with_config("slint/app.slint", config).expect("Slint interface");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

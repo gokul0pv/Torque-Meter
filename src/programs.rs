@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::units::Unit;
 
 pub const MAX_COUNT: u32 = 5;
-pub const MAX_DRIVERS: u32 = 3;
+pub const MAX_DRIVERS: u32 = 4;
 
 /// What one screwdriver is set to, and the limits its readings must lie between.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -42,7 +42,7 @@ pub struct Program {
     pub set: f64,
     pub max: f64,
     pub low: f64,
-    /// the torque of screwdrivers 2 and 3; one that is not here (a file of version 1.2) has that of the first
+    /// the torque of screwdrivers 2 to 4; one that is not here (a file of version 1.2) has that of the first
     pub more: Vec<Torque>,
     /// readings for each screwdriver
     pub count: u32,
@@ -273,11 +273,11 @@ mod tests {
     #[test]
     fn jig_and_screwdriver_rules() {
         let p = sample();
-        for d in 1..=3 {
+        for d in 1..=4 {
             assert!(validate(&Program { drivers: d, ..p.clone() }, &[], None).is_ok());
         }
-        for d in [0, 4] {
-            assert_eq!(validate(&Program { drivers: d, ..p.clone() }, &[], None).unwrap_err(), "No. of screwdriver must be 1 to 3");
+        for d in [0, 5] {
+            assert_eq!(validate(&Program { drivers: d, ..p.clone() }, &[], None).unwrap_err(), "No. of screwdriver must be 1 to 4");
         }
         let jig = |j: &str| validate(&Program { jig: j.into(), ..p.clone() }, &[], None);
         assert!(jig("").is_ok());
@@ -329,8 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn screwdrivers_stay_1_to_3() {
-        for (typed, used) in [(0, 1), (1, 1), (2, 2), (3, 3), (9, 3)] {
+    fn screwdrivers_stay_1_to_4() {
+        for (typed, used) in [(0, 1), (1, 1), (2, 2), (3, 3), (4, 4), (9, 4)] {
             assert_eq!(Program { drivers: typed, ..sample() }.screwdrivers(), used);
         }
     }

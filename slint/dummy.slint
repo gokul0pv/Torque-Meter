@@ -1,155 +1,20 @@
 // Dummy XML (Settings > Dummy XML, engineer): one cycle typed by hand, saved where you choose.
 // Average, status, shift and shift date follow what is typed until they are changed by hand.
-// Every row of the three panels is as high as its neighbours, so the boxes line up across.
 
 import { Theme } from "theme.slint";
 import { Store, DummyData } from "store.slint";
-import { Enter, Card, Btn, Input, Combo, Label, Note, HeadCell, BodyCell } from "widgets.slint";
-import { Stack } from "program.slint";
+import { Enter, Card, PageHead, Btn, Input, Combo, Choice, Label, Row, Note, HeadCell, BodyCell } from "widgets.slint";
 
-// A few choices side by side, one click each. With the cursor on it: arrow keys, or the first
-// character of a choice; Enter goes on.
-component Choice inherits Rectangle {
-    in property <[string]> items;
-    in-out property <int> index;
-    callback picked(int);
-    callback accepted();
-    function pick(i: int) {
-        if i >= 0 && i < root.items.length {
-            root.index = i;
-            root.picked(i);
-        }
-    }
+component Line inherits Row {
     height: Theme.control;
-    horizontal-stretch: 1;
-    min-width: root.items.length * 1.9 * Theme.rem;
-    border-radius: Theme.r-md;
-    background: Theme.inner;
-    border-width: fs.has-focus ? 2px : 1px;
-    border-color: fs.has-focus ? Theme.accent : Theme.line;
-    animate border-color { duration: Theme.d-fast; }
-    forward-focus: fs;
-    accessible-role: radio-group;
-    fs := FocusScope {
-        key-pressed(e) => {
-            if e.text == Key.LeftArrow || e.text == Key.UpArrow {
-                root.pick(root.index - 1);
-                return accept;
-            }
-            if e.text == Key.RightArrow || e.text == Key.DownArrow {
-                root.pick(root.index + 1);
-                return accept;
-            }
-            if e.text == Key.Return {
-                root.accepted();
-                return accept;
-            }
-            if e.text.is-float() && e.text.to-float() >= 1 && e.text.to-float() <= root.items.length {
-                root.pick(e.text.to-float() - 1);
-                return accept;
-            }
-            reject
-        }
-    }
-    HorizontalLayout {
-        padding: 3px;
-        spacing: 2px;
-        for item[i] in root.items: Rectangle {
-            property <bool> on: i == root.index;
-            horizontal-stretch: 1;
-            preferred-width: 0px;
-            border-radius: Theme.r-sm;
-            background: self.on ? Theme.accent : ta.has-hover ? Theme.inner-hover : Theme.inner-hover.with-alpha(0);
-            animate background { duration: Theme.d-fast; }
-            accessible-role: radio-button;
-            accessible-label: item;
-            accessible-checked: self.on;
-            accessible-action-default => {
-                root.pick(i);
-            }
-            Text {
-                text: item;
-                color: parent.on ? #ffffff : Theme.ink;
-                font-size: Theme.t-body;
-                font-weight: 500;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
-            ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    fs.focus();
-                    root.pick(i);
-                }
-            }
-        }
-    }
+    label-width: 9.6 * Theme.rem;
 }
 
-// the label over a value the app works out; once changed by hand it can be handed back
-component AutoLabel inherits HorizontalLayout {
-    in property <string> text;
-    in-out property <bool> by-hand;
-    spacing: 0.4 * Theme.rem;
-    Label {
-        horizontal-stretch: 1;
-        min-width: 0px;
-        text: root.text;
-        overflow: elide;
-        vertical-alignment: bottom;
-    }
-    if root.by-hand: Text {
-        text: "Work out";
-        color: Theme.accent-ink;
-        font-size: Theme.t-small;
-        font-weight: 600;
-        vertical-alignment: bottom;
-        accessible-role: button;
-        accessible-label: "Work out " + root.text;
-        accessible-action-default => {
-            root.by-hand = false;
-            Store.x-calc();
-        }
-        TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
-                root.by-hand = false;
-                Store.x-calc();
-            }
-        }
-    }
-}
-
-component AutoField inherits VerticalLayout {
-    in property <string> label;
-    in-out property <string> text;
-    in-out property <bool> by-hand;
-    in property <bool> right;
-    height: 4.2 * Theme.rem;
-    spacing: 0.3 * Theme.rem;
-    horizontal-stretch: 1;
-    min-width: 5 * Theme.rem;
-    preferred-width: 0px;
-    AutoLabel {
-        text: root.label;
-        by-hand <=> root.by-hand;
-    }
-    Input {
-        preferred-width: 0px;
-        text <=> root.text;
-        right: root.right;
-        edited(t) => {
-            root.by-hand = true;
-            Store.x-calc();
-        }
-    }
-}
-
-component Words inherits Stack {
+component Words inherits Line {
     in-out property <string> text;
     callback edited();
     Input {
+        name: root.label;
         preferred-width: 0px;
         text <=> root.text;
         edited(t) => {
@@ -158,10 +23,12 @@ component Words inherits Stack {
     }
 }
 
-component Few inherits Stack {
+component Few inherits Line {
     in property <[string]> items;
     in-out property <int> index;
     Combo {
+        name: root.label;
+        preferred-width: 0px;
         model: root.items;
         index <=> root.index;
         selected(i) => {
@@ -170,8 +37,36 @@ component Few inherits Stack {
     }
 }
 
-component Three inherits HorizontalLayout {
-    spacing: 0.6 * Theme.rem;
+// a value the app works out; once changed by hand it can be handed back
+component Auto inherits Line {
+    in-out property <bool> by-hand;
+    HorizontalLayout {
+        spacing: 0.5 * Theme.rem;
+        @children
+        if root.by-hand: Btn {
+            text: "Work out";
+            kind: "white";
+            min-width: 6.4 * Theme.rem;
+            text-size: Theme.t-small;
+            clicked => {
+                root.by-hand = false;
+                Store.x-calc();
+            }
+        }
+    }
+}
+
+component AutoField inherits Auto {
+    in-out property <string> text;
+    Input {
+        name: root.label;
+        preferred-width: 0px;
+        text <=> root.text;
+        edited(t) => {
+            root.by-hand = true;
+            Store.x-calc();
+        }
+    }
 }
 
 component Column inherits Card {
@@ -184,44 +79,45 @@ component Column inherits Card {
 component Box inherits Input {
     preferred-width: 0px;
     min-width: 0px;
+    height: 100%;
     horizontal-stretch: 10;
 }
 
 export component DummyPage inherits Rectangle {
+    // four screwdrivers and a message fit in the lowest window too
+    property <bool> low: Theme.win-height < 850px && Store.x-drivers == 3;
     Enter {
         VerticalLayout {
-            padding: Theme.pad;
-            padding-top: Theme.gap;
-            padding-bottom: Theme.gap;
+            padding-left: Theme.pad;
+            padding-right: Theme.pad;
+            padding-bottom: 1.4 * Theme.rem;
             spacing: Theme.gap;
             HorizontalLayout {
                 spacing: 0.9 * Theme.rem;
-                Btn {
-                    text: "‹ Settings";
-                    clicked => {
-                        Store.page = "settings";
+                VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: "Back to Settings";
+                        clicked => {
+                            Store.page = "settings";
+                        }
                     }
                 }
-                Text {
-                    text: "Dummy XML";
-                    font-size: Theme.t-title;
-                    font-weight: 600;
-                    color: Theme.ink;
-                    vertical-alignment: center;
-                }
-                Text {
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    text: "A test file. The live cycle and the history are not touched.";
-                    color: Theme.faint;
-                    font-size: 0.95 * Theme.rem;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                Btn {
-                    text: "Fill from Live";
-                    clicked => {
-                        Store.x-fill();
+                PageHead {
+                    title: "Dummy XML";
+                    sub: "A test file. The live cycle and the history stay as they are.";
+                    Btn {
+                        text: "Fill from Live";
+                        clicked => {
+                            Store.x-fill();
+                        }
+                    }
+                    Btn {
+                        text: "Generate XML";
+                        kind: "primary";
+                        clicked => {
+                            Store.x-generate();
+                        }
                     }
                 }
             }
@@ -231,34 +127,24 @@ export component DummyPage inherits Rectangle {
                     title: "Program";
                     Words { label: "BU"; text <=> Store.x-bu; }
                     Words { label: "Model"; text <=> Store.x-model; }
-                    Words { label: "Station (also the file name)"; text <=> Store.x-station; }
+                    Words { label: "Station"; text <=> Store.x-station; }
                     Words { label: "Jig name"; text <=> Store.x-jig; }
                     Rectangle { vertical-stretch: 1; }
                 }
                 Column {
                     title: "Cycle";
-                    Few { label: "No. of screwdriver"; items: ["1", "2", "3"]; index <=> Store.x-drivers; }
-                    Few { label: "No. of count"; items: ["1", "2", "3", "4", "5"]; index <=> Store.x-count; }
-                    Stack {
-                        label: "Torque unit";
-                        Combo { model: Store.units; index <=> Store.x-unit; }
-                    }
-                    Words { label: "Device"; text <=> Store.x-device; }
+                    Few { label: "No. of screwdriver"; label-width: 11.1 * Theme.rem; items: ["1", "2", "3", "4"]; index <=> Store.x-drivers; }
+                    Few { label: "No. of count"; label-width: 11.1 * Theme.rem; items: ["1", "2", "3", "4", "5"]; index <=> Store.x-count; }
+                    Few { label: "Torque unit"; label-width: 11.1 * Theme.rem; items: Store.units; index <=> Store.x-unit; }
+                    Words { label: "Device"; label-width: 11.1 * Theme.rem; text <=> Store.x-device; }
                     Rectangle { vertical-stretch: 1; }
                 }
                 Column {
                     title: "Result and time";
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        min-width: 5 * Theme.rem;
-                        preferred-width: 0px;
-                        height: 4.2 * Theme.rem;
-                        spacing: 0.3 * Theme.rem;
-                        AutoLabel {
-                            text: "Status";
-                            by-hand <=> Store.x-hand-status;
-                        }
-                        status := Choice {
+                    Auto {
+                        label: "Status";
+                        by-hand <=> Store.x-hand-status;
+                        Choice {
                             items: ["OK", "NG"];
                             property <int> now: Store.x-status == "OK" ? 0 : Store.x-status == "NG" ? 1 : -1;
                             index: self.now;
@@ -271,33 +157,29 @@ export component DummyPage inherits Rectangle {
                             }
                         }
                     }
-                    Three {
-                        Words {
-                            label: "Date (YYYY-MM-DD)";
-                            text <=> Store.x-date;
-                            edited => {
-                                Store.x-calc();
-                            }
-                        }
-                        Words {
-                            label: "Time (HH:MM:SS)";
-                            text <=> Store.x-time;
-                            edited => {
-                                Store.x-calc();
-                            }
+                    Words {
+                        label: "Date";
+                        text <=> Store.x-date;
+                        edited => {
+                            Store.x-calc();
                         }
                     }
-                    Three {
-                        AutoField { label: "Shift"; text <=> Store.x-shift; by-hand <=> Store.x-hand-shift; }
-                        AutoField { label: "Shift date"; text <=> Store.x-sdate; by-hand <=> Store.x-hand-sdate; }
+                    Words {
+                        label: "Time";
+                        text <=> Store.x-time;
+                        edited => {
+                            Store.x-calc();
+                        }
                     }
+                    AutoField { label: "Shift"; text <=> Store.x-shift; by-hand <=> Store.x-hand-shift; }
+                    AutoField { label: "Shift date"; text <=> Store.x-sdate; by-hand <=> Store.x-hand-sdate; }
                     Rectangle { vertical-stretch: 1; }
                 }
             }
             Card {
                 title: "Screwdrivers";
                 VerticalLayout {
-                    spacing: 0.4 * Theme.rem;
+                    spacing: (root.low ? 0.25 : 0.4) * Theme.rem;
                     HorizontalLayout {
                         spacing: 0.45 * Theme.rem;
                         HeadCell { width: 1.2 * Theme.rem; }
@@ -311,20 +193,21 @@ export component DummyPage inherits Rectangle {
                     for r[i] in Store.x-rows: Rectangle {
                         property <bool> used: i <= Store.x-drivers;
                         visible: self.used;
-                        height: self.used ? Theme.control : 0px;
+                        height: self.used ? (root.low ? 0.82 : 1) * Theme.control : 0px;
                         if self.used: HorizontalLayout {
                             spacing: 0.45 * Theme.rem;
                             BodyCell { text: i + 1; strong: true; width: 1.2 * Theme.rem; }
-                            Box { text <=> r.sn; horizontal-stretch: 24; }
-                            Box { right: true; text <=> r.set; }
-                            Box { right: true; text <=> r.hi; edited(t) => { Store.x-calc(); } }
-                            Box { right: true; text <=> r.low; edited(t) => { Store.x-calc(); } }
-                            Box { right: true; text <=> r.v1; edited(t) => { Store.x-calc(); } }
-                            Box { right: true; enabled: Store.x-count >= 1; text <=> r.v2; edited(t) => { Store.x-calc(); } }
-                            Box { right: true; enabled: Store.x-count >= 2; text <=> r.v3; edited(t) => { Store.x-calc(); } }
-                            Box { right: true; enabled: Store.x-count >= 3; text <=> r.v4; edited(t) => { Store.x-calc(); } }
-                            Box { right: true; enabled: Store.x-count >= 4; text <=> r.v5; edited(t) => { Store.x-calc(); } }
+                            Box { name: "SN " + (i + 1); text <=> r.sn; horizontal-stretch: 24; }
+                            Box { name: "Set " + (i + 1); right: true; text <=> r.set; }
+                            Box { name: "Hi " + (i + 1); right: true; text <=> r.hi; edited(t) => { Store.x-calc(); } }
+                            Box { name: "Low " + (i + 1); right: true; text <=> r.low; edited(t) => { Store.x-calc(); } }
+                            Box { name: "1st " + (i + 1); right: true; text <=> r.v1; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; enabled: Store.x-count >= 1; name: "2nd " + (i + 1); text <=> r.v2; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; enabled: Store.x-count >= 2; name: "3rd " + (i + 1); text <=> r.v3; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; enabled: Store.x-count >= 3; name: "4th " + (i + 1); text <=> r.v4; edited(t) => { Store.x-calc(); } }
+                            Box { right: true; enabled: Store.x-count >= 4; name: "5th " + (i + 1); text <=> r.v5; edited(t) => { Store.x-calc(); } }
                             Box {
+                                name: "Average " + (i + 1);
                                 right: true;
                                 text <=> r.ave;
                                 edited(t) => {
@@ -337,26 +220,9 @@ export component DummyPage inherits Rectangle {
                     }
                 }
             }
-            HorizontalLayout {
-                spacing: 0.9 * Theme.rem;
-                Note {
-                    horizontal-stretch: 1;
-                    text: Store.x-note;
-                    tone: Store.x-note-tone;
-                }
-                if Store.x-note == "": Rectangle {
-                    horizontal-stretch: 1;
-                }
-                VerticalLayout {
-                    alignment: end;
-                    Btn {
-                        text: "Generate XML";
-                        kind: "primary";
-                        clicked => {
-                            Store.x-generate();
-                        }
-                    }
-                }
+            Note {
+                text: Store.x-note;
+                tone: Store.x-note-tone;
             }
             Rectangle {
                 vertical-stretch: 1;

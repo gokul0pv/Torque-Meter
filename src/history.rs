@@ -10,7 +10,7 @@ use crate::cycle::Check;
 use crate::programs::{Torque, MAX_DRIVERS};
 use crate::units::Unit;
 
-pub const HEADER: &str = "Date_Time,BU,Model,Station,Unit,Set,Hi,Low,Count,1st_Torque,2nd_Torque,3rd_Torque,4th_Torque,5th_Torque,Average_Torque,Status,XML,Screwdriver_SN,Shift,Shift_Date,Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3,Set_2,Hi_2,Low_2,1st_Torque_2,2nd_Torque_2,3rd_Torque_2,4th_Torque_2,5th_Torque_2,Average_Torque_2,Set_3,Hi_3,Low_3,1st_Torque_3,2nd_Torque_3,3rd_Torque_3,4th_Torque_3,5th_Torque_3,Average_Torque_3";
+pub const HEADER: &str = "Date_Time,BU,Model,Station,Unit,Set,Hi,Low,Count,1st_Torque,2nd_Torque,3rd_Torque,4th_Torque,5th_Torque,Average_Torque,Status,XML,Screwdriver_SN,Shift,Shift_Date,Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3,Set_2,Hi_2,Low_2,1st_Torque_2,2nd_Torque_2,3rd_Torque_2,4th_Torque_2,5th_Torque_2,Average_Torque_2,Set_3,Hi_3,Low_3,1st_Torque_3,2nd_Torque_3,3rd_Torque_3,4th_Torque_3,5th_Torque_3,Average_Torque_3,Screwdriver_SN_4,Set_4,Hi_4,Low_4,1st_Torque_4,2nd_Torque_4,3rd_Torque_4,4th_Torque_4,5th_Torque_4,Average_Torque_4";
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Record {
@@ -26,7 +26,7 @@ pub struct Record {
     pub count: u32,
     pub values: Vec<f64>,
     pub ave: f64,
-    /// screwdrivers 2 and 3. None in a row of version 1.2, which had one torque for all
+    /// screwdrivers 2 to 4. None in a row of version 1.2, which had one torque for all
     pub more: Vec<Check>,
     /// all screwdrivers together
     pub ok: bool,
@@ -36,7 +36,7 @@ pub struct Record {
     pub shift: String,
     pub shift_date: String,
     pub jig: String,
-    /// how many screwdrivers the station used, 1 to 3
+    /// how many screwdrivers the station used, 1 to 4
     pub drivers: u32,
 }
 
@@ -82,7 +82,11 @@ pub fn split_csv(line: &str) -> Vec<String> {
     out
 }
 
-/// Columns each of screwdrivers 2 and 3 has at the end of a row.
+/// Where the SN of each screwdriver stands in a row, and the first of the nine columns with the torque,
+/// readings and average of screwdrivers 2 to 4. A new version only adds columns at the end, so the
+/// rows and headers of the older ones stay right.
+const SN_AT: [usize; MAX_DRIVERS as usize] = [17, 22, 23, 42];
+const MORE_AT: [usize; MAX_DRIVERS as usize - 1] = [24, 33, 43];
 const MORE_COLUMNS: usize = 9;
 
 pub fn row(r: &Record) -> String {
@@ -112,6 +116,9 @@ pub fn row(r: &Record) -> String {
     f.push(sn(1));
     f.push(sn(2));
     for k in 0..MAX_DRIVERS as usize - 1 {
+        if k == 2 {
+            f.push(sn(3));
+        }
         match r.more.get(k) {
             Some(c) => {
                 f.extend([c.torque.set, c.torque.max, c.torque.low].map(|v| format!("{:.2}", v)));
@@ -135,10 +142,10 @@ pub fn parse_row(line: &str) -> Option<Record> {
     let values = (9..14).filter_map(n).collect();
     let text = |i: usize| f.get(i).cloned().unwrap_or_default();
     let drivers = f.get(21).and_then(|d| d.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, MAX_DRIVERS);
-    let sns = [17, 22, 23].iter().take(drivers as usize).map(|&i| text(i)).collect();
+    let sns = SN_AT.iter().take(drivers as usize).map(|&i| text(i)).collect();
     let more = (1..drivers as usize)
         .map_while(|k| {
-            let at = 24 + (k - 1) * MORE_COLUMNS;
+            let at = MORE_AT[k - 1];
             let torque = Torque { set: n(at)?, max: n(at + 1)?, low: n(at + 2)? };
             Some(Check { torque, values: (at + 3..at + 8).filter_map(n).collect(), ave: n(at + 8)? })
         })
@@ -331,12 +338,17 @@ mod tests {
     #[test]
     fn old_header_is_the_start_of_the_new_one() {
         assert!(HEADER.starts_with(&format!("{},Jig_Name,No_of_Screwdriver,Screwdriver_SN_2,Screwdriver_SN_3,", OLD_HEADER)));
-        assert_eq!(HEADER.split(',').count(), 24 + 2 * MORE_COLUMNS);
+        assert_eq!(HEADER.split(',').count(), MORE_AT[2] + MORE_COLUMNS);
+        let names = split_csv(HEADER);
+        assert_eq!(SN_AT.map(|i| names[i].as_str()), ["Screwdriver_SN", "Screwdriver_SN_2", "Screwdriver_SN_3", "Screwdriver_SN_4"]);
+        assert_eq!(MORE_AT.map(|i| names[i].as_str()), ["Set_2", "Set_3", "Set_4"]);
+        // version 1.3 ended with the average of screwdriver 3
+        assert!(HEADER.contains(",Average_Torque_3,Screwdriver_SN_4,"));
     }
 
     #[test]
     fn jig_and_screwdrivers_round_trip() {
-        for (drivers, sns) in [(1, vec!["A"]), (2, vec!["A", "B,2"]), (3, vec!["A", "B", "C\"3"])] {
+        for (drivers, sns) in [(1, vec!["A"]), (2, vec!["A", "B,2"]), (3, vec!["A", "B", "C\"3"]), (4, vec!["A", "B", "C", "D,4"])] {
             let r = Record { jig: "JIG,7".into(), drivers, sns: sns.iter().map(|s| s.to_string()).collect(), ..rec() };
             assert_eq!(split_csv(&row(&r)).len(), HEADER.split(',').count());
             assert_eq!(parse_row(&row(&r)).unwrap(), r);
@@ -346,19 +358,20 @@ mod tests {
     #[test]
     fn every_screwdriver_keeps_its_torque_and_readings() {
         let c = |set: f64, v: &[f64]| Check::new(Torque { set, max: set + 1.0, low: set - 1.0 }, v);
-        let (b, d) = (c(12.0, &[12.0, 12.1, 12.2]), c(4.0, &[4.0, 3.9, 4.4]));
-        for more in [vec![b.clone()], vec![b.clone(), d.clone()]] {
+        let (b, d, e) = (c(12.0, &[12.0, 12.1, 12.2]), c(4.0, &[4.0, 3.9, 4.4]), c(20.0, &[20.0, 20.1, 20.5]));
+        for more in [vec![b.clone()], vec![b.clone(), d.clone()], vec![b.clone(), d.clone(), e.clone()]] {
             let drivers = more.len() as u32 + 1;
             let r = Record { drivers, sns: (0..drivers).map(|i| format!("S{}", i)).collect(), more: more.clone(), ..rec() };
             let back = parse_row(&row(&r)).unwrap();
             assert_eq!(back, r);
             assert_eq!(back.check(0).unwrap().ave, 8.03);
-            assert_eq!((1..4).filter_map(|i| back.check(i)).collect::<Vec<_>>(), more);
+            assert_eq!((1..5).filter_map(|i| back.check(i)).collect::<Vec<_>>(), more);
             // each value stands under its own name
             let (names, cells) = (split_csv(HEADER), split_csv(&row(&r)));
             let cell = |n: &str| cells[names.iter().position(|x| x == n).unwrap()].as_str();
             assert_eq!((cell("Set_2"), cell("Low_2"), cell("3rd_Torque_2"), cell("4th_Torque_2"), cell("Average_Torque_2")), ("12.00", "11.00", "12.20", "", "12.10"));
-            assert_eq!(cell("Average_Torque_3"), if drivers == 3 { "4.10" } else { "" });
+            assert_eq!(cell("Average_Torque_3"), if drivers >= 3 { "4.10" } else { "" });
+            assert_eq!((cell("Screwdriver_SN_4"), cell("Set_4"), cell("Average_Torque_4")), if drivers == 4 { ("S3", "20.00", "20.20") } else { ("", "", "") });
         }
     }
 
@@ -370,10 +383,10 @@ mod tests {
         let short = OLD_ROW.split(',').take(16).collect::<Vec<_>>().join(",");
         let r = parse_row(&short).unwrap();
         assert_eq!((r.drivers, r.sns), (1, vec![String::new()]));
-        // a count of screwdrivers outside 1 to 3 is brought inside
+        // a count of screwdrivers outside 1 to 4 is brought inside
         assert_eq!(parse_row(&format!("{},J,0,,", OLD_ROW)).unwrap().drivers, 1);
         let r = parse_row(&format!("{},J,9,B,C", OLD_ROW)).unwrap();
-        assert_eq!((r.drivers, r.sns.len()), (3, 3));
+        assert_eq!((r.drivers, r.sns.len()), (4, 4));
     }
 
     #[test]

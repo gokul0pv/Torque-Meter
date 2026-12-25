@@ -16,6 +16,9 @@ thread_local! {
     static LAST_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
 }
 
+#[path = "e2e_tests.rs"]
+mod e2e;
+
 struct Headless;
 
 impl Platform for Headless {
@@ -92,10 +95,17 @@ fn elements(entry: &str) -> Vec<(String, String)> {
 }
 
 /// What the XML has after Device: torque, readings and average of screwdrivers 2 and 3 (None: not
-/// used), then each screwdriver's own result.
-fn more_elements(rows: [Option<([&str; 3], &[&str], &str)>; 2], status: [&str; 3]) -> Vec<(String, String)> {
+/// used), each one's own result, then the SN and all the same of screwdriver 4.
+fn more_elements(rows: [Option<([&str; 3], &[&str], &str)>; 3], status: [&str; 4], sn4: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for (r, d) in rows.iter().zip(["2", "3"]) {
+    let result = |out: &mut Vec<(String, String)>, tail: &str, v: &str| out.push((format!("Screwdriver_Status{}", tail), v.to_string()));
+    for (r, d) in rows.iter().zip(["2", "3", "4"]) {
+        if d == "4" {
+            for (tail, v) in ["", "_2", "_3"].iter().zip(status) {
+                result(&mut out, tail, v);
+            }
+            out.push(("Screwdriver_SN_4".into(), sn4.into()));
+        }
         let mut put = |name: &str, v: &str| out.push((format!("{}_{}", name, d), v.to_string()));
         for (k, name) in ["Set_Torque", "Hi_Torque", "Low_Torque"].iter().enumerate() {
             put(name, r.map_or("", |r| r.0[k]));
@@ -105,7 +115,7 @@ fn more_elements(rows: [Option<([&str; 3], &[&str], &str)>; 2], status: [&str; 3
         }
         put("Average_Torque", r.map_or("", |r| r.2));
     }
-    out.extend(["Screwdriver_Status", "Screwdriver_Status_2", "Screwdriver_Status_3"].iter().zip(status).map(|(a, b)| (a.to_string(), b.to_string())));
+    result(&mut out, "_4", status[3]);
     out
 }
 
@@ -218,17 +228,17 @@ impl Win {
     /// Puts text in a box without keys (quicker, where the typing is not what is tested).
     fn st_sn(&self, i: usize, sn: &str) {
         let st = self.st();
-        [Store::set_sn_text_1, Store::set_sn_text_2, Store::set_sn_text_3][i](&st, sn.into());
+        [Store::set_sn_text_1, Store::set_sn_text_2, Store::set_sn_text_3, Store::set_sn_text_4][i](&st, sn.into());
     }
 
-    fn boxes(&self) -> [String; 3] {
+    fn boxes(&self) -> [String; 4] {
         let st = self.st();
-        [st.get_sn_text_1(), st.get_sn_text_2(), st.get_sn_text_3()].map(String::from)
+        [st.get_sn_text_1(), st.get_sn_text_2(), st.get_sn_text_3(), st.get_sn_text_4()].map(String::from)
     }
 
-    fn taken(&self) -> [String; 3] {
+    fn taken(&self) -> [String; 4] {
         let st = self.st();
-        [st.get_sn_taken_1(), st.get_sn_taken_2(), st.get_sn_taken_3()].map(String::from)
+        [st.get_sn_taken_1(), st.get_sn_taken_2(), st.get_sn_taken_3(), st.get_sn_taken_4()].map(String::from)
     }
 
     fn status(&self) -> String {
@@ -319,10 +329,19 @@ fn names(tag: &str, need: usize) -> Vec<String> {
 
 #[test]
 fn no_reading_counts_until_every_sn_is_in() {
-    let (w, _dir) = Win::with("orders", &[prog("S1", "J1", 1, 2), prog("S2", "J2", 2, 2), prog("S3", "J3", 3, 2)]);
+    every_order("orders", 1..=3);
+}
+
+#[test]
+fn no_reading_counts_until_all_four_sns_are_in() {
+    every_order("orders_four", 4..=4);
+}
+
+fn every_order(folder: &str, needs: std::ops::RangeInclusive<usize>) {
+    let (w, _dir) = Win::with(folder, &[prog("S1", "J1", 1, 2), prog("S2", "J2", 2, 2), prog("S3", "J3", 3, 2), prog("S4", "J4", 4, 2)]);
     assert!(!w.read("8.0"), "no station picked");
     let mut n = 0;
-    for need in 1..=3 {
+    for need in needs {
         w.station(&format!("S{}", need));
         assert_eq!(w.st().get_sn_count(), need as i32);
         for order in orders(need) {
@@ -343,7 +362,7 @@ fn no_reading_counts_until_every_sn_is_in() {
                 }
                 w.written();
                 assert_eq!((w.verdict(), w.boxes()), ("OK", Default::default()), "boxes ready for the next part");
-                assert_eq!(w.taken(), <[String; 3]>::default());
+                assert_eq!(w.taken(), <[String; 4]>::default());
                 let r = w.last();
                 assert_eq!((r.sns, r.drivers, r.jig, r.values), (sns, need as u32, format!("J{}", need), vec![8.0, 8.2]));
             }
@@ -354,8 +373,8 @@ fn no_reading_counts_until_every_sn_is_in() {
 
 #[test]
 fn one_screwdriver_cannot_stand_for_two() {
-    let (w, _dir) = Win::with("duplicates", &[prog("S2", "", 2, 1), prog("S3", "", 3, 1)]);
-    for (need, a, b) in [(2, 0, 1), (3, 0, 1), (3, 0, 2), (3, 1, 2)] {
+    let (w, _dir) = Win::with("duplicates", &[prog("S2", "", 2, 1), prog("S3", "", 3, 1), prog("S4", "", 4, 1)]);
+    for (need, a, b) in [(2, 0, 1), (3, 0, 1), (3, 0, 2), (3, 1, 2), (4, 0, 3), (4, 1, 3), (4, 2, 3)] {
         w.station(&format!("S{}", need));
         for (first, second) in [(a, b), (b, a)] {
             // typed only: the reading finds it, whatever the case and the spaces
@@ -400,8 +419,8 @@ fn empty_blank_and_too_long_sns_do_not_count() {
 
 #[test]
 fn an_sn_changed_in_mid_cycle_is_refused() {
-    let (w, _dir) = Win::with("mid_cycle", &[prog("S1", "", 1, 5), prog("S2", "", 2, 5), prog("S3", "", 3, 5)]);
-    for need in 1..=3 {
+    let (w, _dir) = Win::with("mid_cycle", &[prog("S1", "", 1, 5), prog("S2", "", 2, 5), prog("S3", "", 3, 5), prog("S4", "", 4, 5)]);
+    for need in 1..=4 {
         w.station(&format!("S{}", need));
         let sns = names("RUN", need);
         w.type_all(&sns);
@@ -570,7 +589,7 @@ fn switching_station_drops_hidden_sns_and_the_half_done_cycle() {
     w.type_all(&names("A", 3));
     assert!(w.read("8.0"));
     w.station("S1");
-    assert_eq!((w.progress(), w.boxes()), ((0, 0), ["A-1".into(), String::new(), String::new()]));
+    assert_eq!((w.progress(), w.boxes()), ((0, 0), ["A-1".into(), String::new(), String::new(), String::new()]));
     w.station("S3");
     assert!(!w.read("8.0"), "the SNs nobody saw are gone");
     w.type_all(&names("B", 3));
@@ -633,12 +652,12 @@ fn the_last_thirty_cycles_of_a_station_and_a_restart() {
 fn the_xml_holds_what_was_entered() {
     let dir = folder("xml");
     let cfg = Settings { xml_ok_only: false, device: "KTM-150".into(), ..settings(&dir) };
-    let list = [prog("S 1", "JIG & CO <1>", 1, 1), prog("S 2", "", 2, 3), prog("S 3", "J3", 3, 5)];
+    let list = [prog("S 1", "JIG & CO <1>", 1, 1), prog("S 2", "", 2, 3), prog("S 3", "J3", 3, 5), prog("S 4", "J4", 4, 2)];
     programs::save(&cfg.data(), &list).unwrap();
     let w = Win::open(cfg);
-    let sns = [vec!["A&B<1>".to_string()], names("two", 2), names("three", 3)];
-    let values: [&[&str]; 3] = [&["8.0"], &["8.0", "8.2", "7.9"], &["8.0", "8.0", "8.0", "8.0", "6.9"]];
-    let results = [("8.00", "OK"), ("8.03", "OK"), ("7.78", "NG")];
+    let sns = [vec!["A&B<1>".to_string()], names("two", 2), names("three", 3), names("four", 4)];
+    let values: [&[&str]; 4] = [&["8.0"], &["8.0", "8.2", "7.9"], &["8.0", "8.0", "8.0", "8.0", "6.9"], &["8.0", "8.3"]];
+    let results = [("8.00", "OK"), ("8.03", "OK"), ("7.78", "NG"), ("8.15", "OK")];
     for (i, p) in list.iter().enumerate() {
         w.station(&p.station);
         w.cycle(&sns[i], values[i]);
@@ -663,7 +682,7 @@ fn the_xml_holds_what_was_entered() {
             ("Torque_1st", &torque(0)), ("Torque_2nd", &torque(1)), ("Torque_3rd", &torque(2)), ("Torque_4th", &torque(3)), ("Torque_5th", &torque(4)),
             ("Average_Torque", results[i].0), ("Status", results[i].1), ("Shift", &sh), ("Shift_Date", &sd), ("Date_Time", &time), ("Device", "KTM-150"),
         ]);
-        assert_eq!(elements(&entries[0]), [first, more_elements([more(1), more(2)], [own(0), own(1), own(2)])].concat());
+        assert_eq!(elements(&entries[0]), [first, more_elements([more(1), more(2), more(3)], [own(0), own(1), own(2), own(3)], sn(3))].concat());
         assert_eq!(r.xml, format!("{}.xml", p.station));
     }
 }
@@ -695,9 +714,9 @@ fn the_dummy_xml_holds_what_was_typed() {
     w.st().invoke_x_fill();
     let st = w.st();
     assert_eq!([st.get_x_station(), st.get_x_jig()], ["REAL", "J-REAL"]);
-    assert_eq!(x_rows(&st).iter().map(|r| r.sn.to_string()).collect::<Vec<_>>(), ["LIVE-1", "LIVE-2", ""]);
+    assert_eq!(x_rows(&st).iter().map(|r| r.sn.to_string()).collect::<Vec<_>>(), ["LIVE-1", "LIVE-2", "", ""]);
     assert_eq!(st.get_x_drivers(), 1);
-    for need in 1..=3 {
+    for need in 1..=4 {
         st.set_x_bu("BU-X".into());
         st.set_x_model("M-X".into());
         st.set_x_station(format!("X{}", need).into());
@@ -713,6 +732,7 @@ fn the_dummy_xml_holds_what_was_typed() {
             row("X-1", ["8", "9", "7"], ["8", "8,5"], "8.25"),
             row("X-2", ["12", "13", "11"], ["12", "12.2"], "12.1"),
             row("X-3", ["4", "5", "3"], ["4", "6"], "5"),
+            row("X-4", ["20", "21", "19"], ["20", "20.5"], "20.25"),
         ]));
         st.set_x_status("OK".into());
         st.set_x_date("2026-12-11".into());
@@ -734,7 +754,8 @@ fn the_dummy_xml_holds_what_was_typed() {
             ("Average_Torque", "8.25"), ("Status", "OK"), ("Shift", "A"), ("Shift_Date", "2026-12-11"), ("Date_Time", "2026-12-11 14:05:00"), ("Device", "DEV"),
         ]);
         let (b, c) = ((["12.00", "13.00", "11.00"], &["12.00", "12.20"][..], "12.10"), (["4.00", "5.00", "3.00"], &["4.00", "6.00"][..], "5.00"));
-        let more = more_elements([(need >= 2).then_some(b), (need >= 3).then_some(c)], ["OK", sn(2, "OK"), sn(3, "NG")]);
+        let d = (["20.00", "21.00", "19.00"], &["20.00", "20.50"][..], "20.25");
+        let more = more_elements([(need >= 2).then_some(b), (need >= 3).then_some(c), (need >= 4).then_some(d)], ["OK", sn(2, "OK"), sn(3, "NG"), sn(4, "OK")], sn(4, "X-4"));
         assert_eq!(elements(&entries[0]), [first, more].concat());
     }
     // it never takes the place of results that were not picked up yet, and is no cycle itself
@@ -773,12 +794,13 @@ fn a_reading_on_hold_does_not_count_for_the_next_station() {
     let (w, _dir) = Win::with("hold_switch", &[prog("A", "J-A", 1, 2), prog("B", "J-B", 1, 2)]);
     w.station("A");
     w.type_all(&names("SN", 1));
-    w.line("", "8.10", Instant::now());
+    // it came a minute from now, so a slow PC does not end the hold here
+    w.line("", "8.10", Instant::now() + Duration::from_secs(60));
     w.s.borrow_mut().tick();
     assert!(w.s.borrow().pending.is_some(), "still held back");
     w.station("B");
     if let Some(p) = w.s.borrow_mut().pending.as_mut() {
-        p.at -= Duration::from_secs(1);
+        p.at = Instant::now() - HOLD;
     }
     w.s.borrow_mut().tick();
     assert_eq!(w.progress(), (0, 0));
@@ -816,13 +838,16 @@ impl Win {
         st.set_f_set(ss(p.set.to_string()));
         st.set_f_max(ss(p.max.to_string()));
         st.set_f_low(ss(p.low.to_string()));
-        let (b, c) = (p.torque(1), p.torque(2));
+        let (b, c, d) = (p.torque(1), p.torque(2), p.torque(3));
         st.set_f_set_2(ss(b.set.to_string()));
         st.set_f_max_2(ss(b.max.to_string()));
         st.set_f_low_2(ss(b.low.to_string()));
         st.set_f_set_3(ss(c.set.to_string()));
         st.set_f_max_3(ss(c.max.to_string()));
         st.set_f_low_3(ss(c.low.to_string()));
+        st.set_f_set_4(ss(d.set.to_string()));
+        st.set_f_max_4(ss(d.max.to_string()));
+        st.set_f_low_4(ss(d.low.to_string()));
         st.set_f_count(p.count as i32 - 1);
         st.set_f_jig(ss(&p.jig));
         st.set_f_drivers(p.drivers as i32 - 1);
@@ -838,7 +863,7 @@ impl Win {
 fn programs_keep_their_jig_and_screwdrivers() {
     let (w, dir) = Win::with("programs", &[]);
     w.page("program");
-    let mut want = vec![prog("P1", "J 1", 1, 5), prog("P2", "", 2, 1), prog("P3", "Jäger & 3", 3, 3)];
+    let mut want = vec![prog("P1", "J 1", 1, 5), prog("P2", "", 2, 1), prog("P3", "Jäger & 3", 4, 3)];
     for p in &want {
         w.st().invoke_prog_new();
         w.fill_program(p);
@@ -920,6 +945,12 @@ fn a_program_is_typed_from_the_top_to_the_last_torque() {
     w.pump();
     w.keys("CISCO\nFIC30480\n2\nS2\n\n\n1\n8\n9\n7\n12\n13\n11\n");
     assert_eq!(w.on_disk()[1].torques(), three().torques()[..2]);
+    // four screwdrivers
+    w.st().invoke_prog_new();
+    w.pump();
+    w.keys("CISCO\nFIC30480\n4\nS4\n\n\n1\n8\n9\n7\n12\n13\n11\n4\n5\n3\n20\n22.5\n19\n");
+    assert_eq!(w.st().get_prog_note_tone(), "ok", "{}", w.st().get_prog_note());
+    assert_eq!((w.on_disk()[2].drivers, w.on_disk()[2].torque(3)), (4, Torque { set: 20.0, max: 22.5, low: 19.0 }));
     // a torque left open is told by its screwdriver, nothing is saved
     w.st().invoke_prog_select(1);
     w.st().set_f_drivers(2);
@@ -972,6 +1003,13 @@ fn every_screwdriver_is_measured_by_its_own_torque() {
     let r = w.last();
     let all_bad = crate::cycle::Outcome { checks: (0..3).map(|i| Check::new(three().torque(i), &[20.0, 20.0])).collect(), ok: false, time: r.time, shift: String::new(), shift_date: String::new() };
     assert_eq!(crate::gui::ng_reason(&all_bad), "All 3 screwdrivers are NG");
+    let some_bad = |values: [f64; 4]| {
+        let checks = values.iter().map(|v| Check::new(Torque { set: 8.0, max: 9.0, low: 7.0 }, &[*v])).collect();
+        crate::gui::ng_reason(&crate::cycle::Outcome { checks, ..all_bad.clone() })
+    };
+    assert_eq!(some_bad([1.0, 1.0, 8.0, 1.0]), "Screwdrivers 1, 2 and 4 are NG", "not all of them");
+    assert_eq!(some_bad([8.0, 1.0, 8.0, 1.0]), "Screwdrivers 2 and 4 are NG");
+    assert_eq!(some_bad([1.0; 4]), "All 4 screwdrivers are NG");
     assert_eq!((1..3).map(|i| r.check(i).unwrap().torque).collect::<Vec<_>>(), three().more);
     assert_eq!((r.values.clone(), r.check(1).unwrap().values, r.check(2).unwrap().values), (vec![8.0, 8.0], vec![12.0, 8.0], vec![4.0, 4.0]));
     // the file has whole seconds
@@ -1010,7 +1048,7 @@ fn the_dummy_works_out_every_screwdriver() {
     w.cycle(&names("A", 3), &["8.0", "4.0"]);
     w.page("dummy");
     let rows = || x_rows(&w.st()).iter().map(|r| [&r.sn, &r.set, &r.v2, &r.ave].map(|s| s.to_string())).collect::<Vec<_>>();
-    assert_eq!(rows(), [["A-1", "8.00", "4.00", "6.00"], ["A-2", "12.00", "4.00", "6.00"], ["A-3", "4.00", "4.00", "6.00"]]);
+    assert_eq!(rows(), [["A-1", "8.00", "4.00", "6.00"], ["A-2", "12.00", "4.00", "6.00"], ["A-3", "4.00", "4.00", "6.00"], ["", "8.00", "", ""]]);
     let set = |d: usize, v: &str| {
         let r = x_rows(&w.st())[d].clone();
         w.st().get_x_rows().set_row_data(d, DummyData { v1: v.into(), v2: v.into(), ..r });
@@ -1384,16 +1422,33 @@ fn png(path: &Path, w: usize, h: usize, pixels: &[PremultipliedRgbaColor]) {
 /// `STM_PICTURES=/some/folder cargo test pictures -- --ignored`
 #[test]
 #[ignore = "writes pictures for looking at"]
-fn pictures() {
+fn pictures_of_live() {
+    pictures("live");
+}
+
+#[test]
+#[ignore = "writes pictures for looking at"]
+fn pictures_of_live_with_many() {
+    pictures("many");
+}
+
+#[test]
+#[ignore = "writes pictures for looking at"]
+fn pictures_of_the_other_pages() {
+    pictures("pages");
+}
+
+fn pictures(part: &str) {
     let out = PathBuf::from(std::env::var("STM_PICTURES").expect("STM_PICTURES names the folder"));
     std::fs::create_dir_all(&out).unwrap();
-    let dir = folder("pictures");
+    let dir = folder(&format!("pictures_{}", part));
     let cfg = settings(&dir);
     let list = [
         prog("MARIPOSA_CPU_POWER_PVBA_SCREWING-01", "JIG-07", 1, 5),
         prog("STATION-2", "", 2, 3),
         Program { more: vec![Torque { set: 12.0, max: 13.0, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 }], ..prog("STATION-3", "JIG-12-WITH-A-LONG-NAME-FOR-THE-THIRD-STATION", 3, 5) },
         prog("STATION-30", "JIG-30", 2, 5),
+        Program { more: vec![Torque { set: 12.0, max: 13.0, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 }, Torque { set: 20.0, max: 22.5, low: 19.0 }], ..prog("STATION-4", "JIG-4", 4, 5) },
     ];
     programs::save(&cfg.data(), &list).unwrap();
     for i in 0..45usize {
@@ -1418,8 +1473,12 @@ fn pictures() {
         }
         w.size(1000, 620);
     };
-    shoot("live_no_station");
-    for p in &list {
+    if part == "live" {
+        shoot("live_no_station");
+    }
+    for (i, p) in list.iter().enumerate() {
+        // the cycles are done for the other pages as well
+        let shoot = |name: &str| if part == if i < 2 { "live" } else { "many" } { shoot(name) };
         w.station(&p.station);
         let name = if p.station == "STATION-30" { "30cycles".to_string() } else { format!("{}sn", p.drivers) };
         shoot(&format!("live_{}_empty", name));
@@ -1433,7 +1492,7 @@ fn pictures() {
         for (verdict, first) in [("OK", "8.0"), ("NG", "9.6")] {
             let values = [first, "8.1", "7.8", "8.3", "8.2"];
             w.cycle(&names("KTM-SN-0000", p.drivers as usize), &values[..p.count as usize]);
-            assert_eq!(w.verdict(), if p.station == "STATION-3" { "NG" } else { verdict });
+            assert_eq!(w.verdict(), if p.drivers >= 3 { "NG" } else { verdict });
             shoot(&format!("live_{}_{}", name, verdict));
         }
         w.st().set_xml_note("XML is off".into());
@@ -1441,11 +1500,16 @@ fn pictures() {
         w.st().set_today_ng("14".into());
         shoot(&format!("live_{}_note", name));
     }
+    if part != "pages" {
+        return;
+    }
     w.st().set_engineer(true);
+    w.station("STATION-4");
     for page in ["program", "dummy", "analyse", "settings", "meter"] {
         w.page(page);
         if page == "program" {
-            w.st().invoke_prog_select(2);
+            let row = w.st().get_tree().iter().position(|r| r.label == "STATION-4").unwrap();
+            w.st().invoke_tree_click(row as i32);
         }
         shoot(page);
     }

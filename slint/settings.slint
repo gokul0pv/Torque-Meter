@@ -1,34 +1,35 @@
-// Settings (engineer): folders, XML, shifts, password, animations, testing, about. The meter is on
-// the Torque Meter tab.
+// Settings (engineer): folders, XML, shifts, password, animations, about, and the way to Dummy XML.
+// The meter is on the Torque Meter page.
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Store } from "store.slint";
-import { Card, Btn, Input, Label, XField, XCombo, Note, Toggle } from "widgets.slint";
+import { Card, PageHead, Btn, Input, Combo, Label, Row, Note, Toggle } from "widgets.slint";
 
 component Say inherits Text {
     wrap: word-wrap;
     color: Theme.faint;
-    font-size: 0.95 * Theme.rem;
+    font-size: Theme.t-small;
+}
+
+component Line inherits Row {
+    min-height: Theme.control;
+    vertical-stretch: 0;
 }
 
 // a folder: its box and the button that picks one
-component Folder inherits VerticalLayout {
-    in property <string> label;
+component Folder inherits Line {
     in-out property <string> text;
     callback browse();
-    spacing: 0.3 * Theme.rem;
-    Label {
-        text: root.label;
-        overflow: elide;
-    }
     HorizontalLayout {
         spacing: 0.6 * Theme.rem;
         Input {
+            name: root.label;
             text <=> root.text;
         }
         Btn {
-            text: "Browse";
+            text: "Choose";
+            kind: "white";
             clicked => {
                 root.browse();
             }
@@ -36,8 +37,21 @@ component Folder inherits VerticalLayout {
     }
 }
 
+// a switch with what it means beside it
+component Switch inherits Line {
+    in property <string> say;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    Toggle {
+        name: root.label;
+        text: root.say;
+        enabled: root.enabled;
+        checked <=> root.checked;
+    }
+}
+
 export component SettingsPage inherits Rectangle {
-    property <length> col-w: (side.visible-width - 2 * Theme.pad - Theme.gap) / 2;
+    property <length> col-w: (side.visible-width - Theme.gap) / 2;
     // any change of any setting: Save and Undo look again
     property <string> form: Store.s-data + "\n" + Store.s-xml + "\n" + (Store.s-xml-on ? "1" : "0") + (Store.s-xml-ok ? "1" : "0")
         + (Store.s-animations ? "1" : "0") + (Store.s-shift-manual ? "1" : "0") + Store.s-shift-pick + "\n" + Store.s-pw + "\n" + Store.s-pw2
@@ -45,221 +59,208 @@ export component SettingsPage inherits Rectangle {
     changed form => {
         Store.s-edited();
     }
-    side := ScrollView {
-        width: root.width;
-        height: root.height;
-        content-width: self.visible-width;
-        content-height: max(self.visible-height, page.preferred-height);
-        page := VerticalLayout {
-            width: side.visible-width;
-            padding: Theme.pad;
-            spacing: Theme.gap;
-            alignment: start;
-            HorizontalLayout {
+    VerticalLayout {
+        padding-left: Theme.pad;
+        padding-right: Theme.pad;
+        padding-bottom: 1.4 * Theme.rem;
+        PageHead {
+            title: "Settings";
+            Note {
+                // as wide as the message, up to the room between the title and the buttons
+                width: Store.s-note == "" ? 0px : min(ruler.preferred-width + 2.6 * Theme.rem, root.width - 48 * Theme.rem);
+                height: Theme.control;
+                text: Store.s-note;
+                tone: Store.s-note-tone;
+                ruler := Text {
+                    visible: false;
+                    text: Store.s-note;
+                    font-size: Theme.t-small;
+                    font-weight: 600;
+                }
+            }
+            Btn {
+                text: "Dummy XML";
+                clicked => {
+                    Store.page = "dummy";
+                }
+            }
+            Btn {
+                text: "Undo changes";
+                enabled: Store.s-changed;
+                clicked => {
+                    Store.s-reload();
+                }
+            }
+            Btn {
+                text: "Save settings";
+                kind: "primary";
+                enabled: Store.s-changed;
+                clicked => {
+                    Store.s-save();
+                }
+            }
+        }
+        side := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, page.preferred-height);
+            page := HorizontalLayout {
+                // lower than the window it would be put in the middle
+                x: 0;
+                y: 0;
+                width: side.visible-width;
+                height: self.preferred-height;
                 spacing: Theme.gap;
                 VerticalLayout {
-                    spacing: Theme.gap;
                     width: root.col-w;
+                    spacing: Theme.gap;
                     Card {
-                        title: "Folders and XML";
+                        title: "Files";
                         vertical-stretch: 1;
-                        VerticalLayout {
-                            vertical-stretch: 1;
-                            spacing: 0.7 * Theme.rem;
-                            alignment: start;
-                            Folder {
-                                label: "Data folder: programs, history (CSV), raw logs";
-                                text <=> Store.s-data;
-                                browse => {
-                                    Store.s-browse-data();
-                                }
-                            }
-                            Folder {
-                                label: "XML folder: <Station>.xml, one entry per cycle (a network share is fine)";
-                                text <=> Store.s-xml;
-                                browse => {
-                                    Store.s-browse-xml();
-                                }
-                            }
-                            Toggle {
-                                text: "Write XML files";
-                                checked <=> Store.s-xml-on;
-                            }
-                            Toggle {
-                                text: "Only for OK cycles (off: NG cycles get an XML too, Status NG)";
-                                enabled: Store.s-xml-on;
-                                checked <=> Store.s-xml-ok;
+                        Folder {
+                            label: "Data folder";
+                            text <=> Store.s-data;
+                            browse => {
+                                Store.s-browse-data();
                             }
                         }
-                    }
-                    Card {
-                        title: "Shift";
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            vertical-stretch: 1;
-                            spacing: 0.7 * Theme.rem;
-                            alignment: start;
-                            Say {
-                                text: "In use: " + Store.s-shift-now;
-                            }
-                            HorizontalLayout {
-                                spacing: 0.6 * Theme.rem;
-                                XField {
-                                    label: "A starts after";
-                                    text <=> Store.s-shift-a;
-                                    placeholder: "07:00";
-                                }
-                                XField {
-                                    label: "B starts after";
-                                    text <=> Store.s-shift-b;
-                                    placeholder: "15:00";
-                                }
-                                XField {
-                                    label: "C starts after";
-                                    text <=> Store.s-shift-c;
-                                    placeholder: "23:00";
-                                }
-                            }
-                            Toggle {
-                                text: "Set the shift and date by hand (instead of the clock)";
-                                checked <=> Store.s-shift-manual;
-                            }
-                            if Store.s-shift-manual: HorizontalLayout {
-                                spacing: 0.6 * Theme.rem;
-                                XCombo {
-                                    label: "Shift";
-                                    model: ["A", "B", "C"];
-                                    index <=> Store.s-shift-pick;
-                                }
-                                XField {
-                                    horizontal-stretch: 2;
-                                    label: "Shift date (YYYY-MM-DD, empty = today)";
-                                    text <=> Store.s-shift-date;
-                                }
+                        Folder {
+                            label: "XML folder";
+                            text <=> Store.s-xml;
+                            browse => {
+                                Store.s-browse-xml();
                             }
                         }
+                        Switch {
+                            label: "Write an XML file";
+                            say: "One file for each station";
+                            checked <=> Store.s-xml-on;
+                        }
+                        Switch {
+                            label: "Only for OK cycles";
+                            say: Store.s-xml-ok ? "An NG cycle writes none" : "An NG cycle writes one too, with Status NG";
+                            enabled: Store.s-xml-on;
+                            checked <=> Store.s-xml-ok;
+                        }
+                        Rectangle { vertical-stretch: 1; }
                     }
-                }
-                VerticalLayout {
-                    spacing: Theme.gap;
-                    width: root.col-w;
                     Card {
                         title: "Engineer password";
                         vertical-stretch: 1;
-                        VerticalLayout {
-                            vertical-stretch: 1;
-                            spacing: 0.7 * Theme.rem;
-                            alignment: start;
-                            Say {
-                                text: "Program, Torque Meter, Analyse and Settings need this password. Leave empty to keep the current one.";
+                        Line {
+                            label: "New password";
+                            Input {
+                                password: true;
+                                name: "New password"; text <=> Store.s-pw;
                             }
+                        }
+                        Line {
+                            label: "Repeat it";
+                            Input {
+                                password: true;
+                                name: "Repeat it"; text <=> Store.s-pw2;
+                            }
+                        }
+                        Say {
+                            text: "Program, Torque Meter, Analyse and Settings need it. Leave both empty to keep the one in use.";
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+                VerticalLayout {
+                    width: root.col-w;
+                    spacing: Theme.gap;
+                    Card {
+                        title: "Shifts";
+                        vertical-stretch: 1;
+                        Say {
+                            text: "In use: " + Store.s-shift-now;
+                        }
+                        Line {
+                            label: "Shift A, B, C";
                             HorizontalLayout {
                                 spacing: 0.6 * Theme.rem;
-                                XField {
-                                    label: "New password";
-                                    password: true;
-                                    text <=> Store.s-pw;
+                                Input {
+                                    preferred-width: 0px;
+                                    placeholder: "07:00";
+                                    name: "Shift A"; text <=> Store.s-shift-a;
                                 }
-                                XField {
-                                    label: "Repeat";
-                                    password: true;
-                                    text <=> Store.s-pw2;
+                                Input {
+                                    preferred-width: 0px;
+                                    placeholder: "15:00";
+                                    name: "Shift B"; text <=> Store.s-shift-b;
                                 }
-                            }
-                        }
-                    }
-                    Card {
-                        title: "Screen";
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            vertical-stretch: 1;
-                            alignment: start;
-                            Toggle {
-                                text: "Animations (switch off on a slow PC)";
-                                checked <=> Store.s-animations;
-                            }
-                        }
-                    }
-                    Card {
-                        title: "Testing";
-                        vertical-stretch: 1;
-                        HorizontalLayout {
-                            vertical-stretch: 1;
-                            spacing: 1 * Theme.rem;
-                            Say {
-                                horizontal-stretch: 1;
-                                text: "Dummy XML: type every value by hand (time and date too) and save an XML where you choose.";
-                                vertical-alignment: center;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Btn {
-                                    text: "Dummy XML…";
-                                    clicked => {
-                                        Store.page = "dummy";
-                                    }
+                                Input {
+                                    preferred-width: 0px;
+                                    placeholder: "23:00";
+                                    name: "Shift C"; text <=> Store.s-shift-c;
                                 }
                             }
                         }
+                        Say {
+                            text: "Each shift starts after its time, and ends with the time of the next one.";
+                        }
+                        Switch {
+                            label: "Set it by hand";
+                            say: "One shift and date until switched off";
+                            checked <=> Store.s-shift-manual;
+                        }
+                        if Store.s-shift-manual: Line {
+                            label: "Shift and date";
+                            HorizontalLayout {
+                                spacing: 0.6 * Theme.rem;
+                                Combo {
+                                    preferred-width: 0px;
+                                    model: ["A", "B", "C"];
+                                    name: "Shift"; index <=> Store.s-shift-pick;
+                                }
+                                Input {
+                                    horizontal-stretch: 2;
+                                    preferred-width: 0px;
+                                    placeholder: "YYYY-MM-DD, empty: today";
+                                    name: "Shift date"; text <=> Store.s-shift-date;
+                                }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; }
                     }
                     Card {
+                        title: "Display";
                         vertical-stretch: 1;
+                        Switch {
+                            label: "Animations";
+                            say: "Switch off on a slow PC";
+                            checked <=> Store.s-animations;
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                    Card {
+                        vertical-stretch: 0;
                         HorizontalLayout {
                             spacing: 1 * Theme.rem;
                             VerticalLayout {
                                 alignment: center;
                                 Image {
                                     source: @image-url("../assets/logo.png");
-                                    width: 4.2 * Theme.rem;
-                                    height: 4.2 * Theme.rem;
+                                    width: 3.4 * Theme.rem;
+                                    height: 3.4 * Theme.rem;
                                 }
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 alignment: center;
-                                spacing: 0.15 * Theme.rem;
                                 Text {
                                     text: "Smart Torque Meter " + Store.version;
                                     font-size: Theme.t-title;
-                                    font-weight: 600;
+                                    font-weight: 700;
                                     color: Theme.ink;
                                     overflow: elide;
                                 }
                                 Say {
-                                    text: "Kilews KTM torque meter check station";
-                                }
-                                Say {
-                                    text: "Author · Gokul PV";
+                                    text: "Kilews KTM torque meter check station. Author: Gokul PV";
                                 }
                             }
                         }
-                    }
-                }
-            }
-            HorizontalLayout {
-                spacing: 0.6 * Theme.rem;
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: note.height;
-                    note := Note {
-                        width: parent.width;
-                        text: Store.s-note;
-                        tone: Store.s-note-tone;
-                    }
-                }
-                Btn {
-                    text: "Undo changes";
-                    enabled: Store.s-changed;
-                    clicked => {
-                        Store.s-reload();
-                    }
-                }
-                Btn {
-                    text: "Save settings";
-                    kind: "primary";
-                    enabled: Store.s-changed;
-                    clicked => {
-                        Store.s-save();
                     }
                 }
             }

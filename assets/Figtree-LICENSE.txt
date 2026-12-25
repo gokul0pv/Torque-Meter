@@ -1,14 +1,8 @@
-The four Geist files here come from https://github.com/vercel/geist-font. One table was changed: the
-digits 0 to 9 use the font's own equal-width figures (its "tnum" feature), so that numbers line up in
-columns and do not move while they count. The changed files stay under the licence below.
-
-----------------------------------------------------------------------
-
-Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font)
+Copyright 2022 The Figtree Project Authors (https://github.com/erikdkennedy/figtree)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-https://openfontlicense.org
+http://scripts.sil.org/OFL
 
 
 -----------------------------------------------------------
