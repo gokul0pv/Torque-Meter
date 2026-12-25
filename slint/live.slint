@@ -20,9 +20,11 @@ component LiveValue inherits Rectangle {
     // counts from the last value to the new one; at the end the meter's own text shows
     property <float> counted: Store.lcd-value;
     animate counted { duration: Store.lcd-mode == "C" ? 0ms : Theme.d-count; easing: ease-out; }
-    property <string> digits: abs(root.counted - Store.lcd-value) < 0.004 ? Store.lcd : root.counted.to-fixed(Store.lcd-decimals);
+    // before the first one: a dim 0.00, which the first value counts up from
+    property <string> digits: root.no-reading ? "0.00" : abs(root.counted - Store.lcd-value) < 0.004 ? Store.lcd : root.counted.to-fixed(Store.lcd-decimals);
     // what needs attention: the reading did not count, or the link is down
-    property <string> note: Store.lcd-note != "" ? Store.lcd-note : Store.link-tone == "bad" || Store.link-tone == "wait" ? Store.link-text : "";
+    property <string> note: Store.lcd-note != "" ? Store.lcd-note : Store.link-tone == "bad" || Store.link-tone == "wait" ? Store.link-short : "";
+    property <bool> no-reading: Store.lcd == "----";
     background: Theme.display;
     border-radius: Theme.r-lg;
     Text {
@@ -48,7 +50,7 @@ component LiveValue inherits Rectangle {
         font-size: self.size;
         letter-spacing: -0.045 * self.size;
         font-weight: 600;
-        color: Store.lcd == "----" ? Theme.display-rail : Store.live-tone == "ng" ? Theme.display-ng : #ffffff;
+        color: root.no-reading ? Theme.display-rail : Store.live-tone == "ng" ? Theme.display-ng : #ffffff;
         animate color { duration: Theme.d-move; }
     }
     // ---- the words, or the note in their place
@@ -75,8 +77,9 @@ component LiveValue inherits Rectangle {
         if root.note == "": Text {
             height: parent.height;
             x: 0;
-            text: Store.live-word;
-            color: Store.live-tone == "ng" ? Theme.display-ng : Theme.display-ok;
+            // before the first reading of a picked station: what the black box is waiting for
+            text: !root.no-reading ? Store.live-word : Store.bar-on ? "Waiting for the first reading" : "";
+            color: root.no-reading ? Theme.display-soft : Store.live-tone == "ng" ? Theme.display-ng : Theme.display-ok;
             font-size: 1.2 * Theme.rem;
             font-weight: 600;
             vertical-alignment: center;
@@ -176,12 +179,17 @@ component Stage inherits Rectangle {
         font-weight: 700;
     }
     Rectangle {
+        // with its place given, the pop stays out of the layout (it would lay out the page each frame)
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
         width: root.width * min(root.grown, 1.04);
         height: root.height * min(root.grown, 1.04);
         border-radius: 0.8 * Theme.rem;
         background: Store.stage-tone == "ok" ? Theme.ok : Store.stage-tone == "ng" ? Theme.ng : Store.stage-tone == "wait" ? Theme.wait-tint : Theme.accent-tint;
         animate background { duration: Theme.d-move; }
         Text {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
             text: Store.stage;
             font-size: root.size * root.grown;
             font-weight: 700;
@@ -338,12 +346,14 @@ component CyclePanel inherits Panel {
             Rectangle { }
             Btn {
                 text: "Undo last";
+                enabled: Store.can-undo;
                 clicked => {
                     Store.undo-box();
                 }
             }
             Btn {
                 text: "Reset cycle";
+                enabled: Store.can-reset;
                 clicked => {
                     Store.reset-cycle();
                 }

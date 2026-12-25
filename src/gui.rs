@@ -82,7 +82,7 @@ pub fn message_box(title: &str, text: &str) {
 fn to_chart(sc: Scene) -> ChartData {
     let band = sc.band;
     ChartData {
-        grid: ss(if sc.grid.is_empty() { charts::NOTHING } else { &sc.grid }),
+        grid: ss(sc.grid),
         fill: ss(sc.fill),
         band: band.is_some(),
         band_x: band.map(|b| b[0]).unwrap_or(0.0),
@@ -93,7 +93,10 @@ fn to_chart(sc: Scene) -> ChartData {
             sc.strokes
                 .into_iter()
                 .filter(|s| !s.path.trim().is_empty())
-                .map(|s| Series { path: ss(s.path), color: col(s.color), width: s.width })
+                .map(|s| {
+                    let [x, y, w, h] = s.bounds();
+                    Series { path: ss(s.path), color: col(s.color), width: s.width, x, y, w, h }
+                })
                 .collect(),
         ),
         dots: model(sc.dots.into_iter().map(|(x, y, size, c)| Dot { x, y, size, color: col(c) }).collect()),
@@ -1197,7 +1200,8 @@ impl State {
         st.set_status_text(ss(text));
         st.set_status_tone(ss(tone));
         self.show_note();
-
+        st.set_can_undo(self.cycle.running());
+        st.set_can_reset(n > 0);
         st.set_lamp(ss(&self.lamp));
         self.show_judged();
         self.show_today();
