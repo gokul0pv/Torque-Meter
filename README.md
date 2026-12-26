@@ -42,8 +42,9 @@ and the engineer's sign in beside it. The window works from 1000 x 620 up to a f
 - **Settings** (engineer): data folder, XML folder, XML on/off and OK only, shift times or a shift and
   date set by hand, password, Animations on/off (off for a slow PC), and **Dummy XML**: type every
   value by hand, each screwdriver's torques and readings, jig, SNs, time and date included, and save
-  an XML where you choose. Average, status
-  and shift are worked out as you type and can be changed. `Save settings` and `Undo changes` work
+  an XML where you choose. Average
+  and shift are worked out as you type and can be changed; the status always follows the screwdrivers'
+  readings and averages (for an NG file, type one outside Low … Hi). `Save settings` and `Undo changes` work
   only when something changed.
 
 Shifts: A 07:01–15:00, B 15:01–23:00, C 23:01–07:00 (07:00 itself is still C); the shift date is the

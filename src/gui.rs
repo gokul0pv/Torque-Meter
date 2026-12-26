@@ -2441,7 +2441,7 @@ impl State {
         st.set_x_date(ss(now.format("%Y-%m-%d").to_string()));
         st.set_x_time(ss(now.format("%H:%M:%S").to_string()));
         st.set_x_device(ss(&self.cfg.device));
-        for hand in [Store::set_x_hand_status, Store::set_x_hand_shift, Store::set_x_hand_sdate] {
+        for hand in [Store::set_x_hand_shift, Store::set_x_hand_sdate] {
             hand(&st, false);
         }
         self.prog_memo.dummy_filled = true;
@@ -2473,7 +2473,7 @@ impl State {
                 boxes.set_row_data(d, DummyData { ave: ss(ave), ..shown[d].clone() });
             }
         }
-        if !st.get_x_hand_status() { st.set_x_status(ss(out.status)); }
+        st.set_x_status(ss(out.status));
         if !st.get_x_hand_shift() { st.set_x_shift(ss(out.shift)); }
         if !st.get_x_hand_sdate() { st.set_x_sdate(ss(out.shift_date)); }
     }
@@ -2520,11 +2520,6 @@ impl State {
             };
             checks.push(Check { torque: Torque { set, max, low }, values, ave: round2(ave) });
         }
-        let status = st.get_x_status().trim().to_ascii_uppercase();
-        if status != "OK" && status != "NG" {
-            self.x_note("Status must be OK or NG", "ng");
-            return;
-        }
         let p = Program {
             bu: st.get_x_bu().trim().to_string(),
             model: st.get_x_model().trim().to_string(),
@@ -2539,8 +2534,9 @@ impl State {
             drivers: drivers as u32,
         };
         let o = Outcome {
+            // as in a live cycle: never against what stands at the screwdrivers
+            ok: checks.iter().all(|c| c.ok()),
             checks,
-            ok: status == "OK",
             time: when,
             shift: st.get_x_shift().trim().to_string(),
             shift_date: st.get_x_sdate().trim().to_string(),

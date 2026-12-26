@@ -717,7 +717,6 @@ fn the_dummy_xml_holds_what_was_typed() {
             row("X-3", ["4", "5", "3"], ["4", "6"], "5"),
             row("X-4", ["20", "21", "19"], ["20", "20.5"], "20.25"),
         ]));
-        st.set_x_status("OK".into());
         st.set_x_date("2026-12-11".into());
         st.set_x_time("14:05:00".into());
         st.set_x_shift("A".into());
@@ -736,7 +735,8 @@ fn the_dummy_xml_holds_what_was_typed() {
             driver_elements(4, "X-4", ["20.00", "21.00", "19.00"], &["20.00", "20.50"], "20.25", "OK"),
         ];
         let mut want: Vec<_> = all[..need as usize].iter().flat_map(|d| [top.clone(), d.clone()].concat()).collect();
-        want.extend(pairs(&[("Status", "OKALL"), ("Shift", "A"), ("Shift_Date", "2026-12-11"), ("Date_Time", "2026-12-11 14:05:00"), ("Device", "DEV")]));
+        // screwdriver 3 is NG, and the whole file with it
+        want.extend(pairs(&[("Status", if need < 3 { "OKALL" } else { "NG" }), ("Shift", "A"), ("Shift_Date", "2026-12-11"), ("Date_Time", "2026-12-11 14:05:00"), ("Device", "DEV")]));
         assert_eq!(elements(&entries[0]), want);
     }
     // it never takes the place of results that were not picked up yet, and is no cycle itself

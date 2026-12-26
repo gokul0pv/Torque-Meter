@@ -264,6 +264,43 @@ fn special_characters_in_every_name_box() {
 }
 
 #[test]
+fn the_dummy_status_is_never_against_its_screwdrivers() {
+    let two = Program { more: vec![Torque { set: 10.0, max: 11.0, low: 9.0 }], count: 2, drivers: 2, ..prog("S2", "J2", 1, 2) };
+    let (p, dir) = Person::with("e2e_dummy_status", &[two]);
+    p.typed("1111\n2222\n");
+    p.meter(&["8.0", "8.2", "9.6", "10.0"]);
+    p.sign_in("Settings");
+    p.button("Dummy XML");
+    let file = dir.join("dummy.xml");
+    let made = || {
+        p.answer(&file);
+        p.button("Generate XML");
+        let xml = elements(&xmlout::entries(&file).unwrap()[0]);
+        ["Screwdriver_Status_1", "Screwdriver_Status_2", "Status"].map(|n| xml.iter().find(|e| e.0 == n).unwrap().1.clone())
+    };
+    assert_eq!(made(), ["OK", "OK", "OKALL"]);
+    p.must_see("OK, from the readings");
+    // the words alone are found even in a box that is 0 high
+    let [l, t, r, b] = edges(&p.the(Role::Text, "OK, from the readings"));
+    assert!(r - l > 100.0 && b - t > 20.0, "the status is {} x {}", r - l, b - t);
+    // an NG file: a reading outside the limits
+    p.fill("2nd 2", "11.5");
+    p.must_see("NG, from the readings");
+    assert_eq!(made(), ["OK", "NG", "NG"]);
+    p.fill("2nd 2", "10");
+    p.must_see("OK, from the readings");
+    assert_eq!(made(), ["OK", "OK", "OKALL"]);
+    // the average typed by hand counts too
+    p.fill("Average 1", "9.5");
+    assert_eq!(made(), ["NG", "OK", "NG"]);
+    // judged as written, with two decimals
+    p.fill("Average 1", "9.004");
+    assert_eq!(made(), ["OK", "OK", "OKALL"]);
+    p.fill("1st 1", &char::from(slint::platform::Key::Delete).to_string());
+    p.must_see("A value is missing");
+}
+
+#[test]
 fn an_ng_cycle_undo_reset_the_chart_and_its_csv() {
     let (p, dir) = Person::with("e2e_ng", &[four()]);
     p.typed("A\nB\nC\nD\n");

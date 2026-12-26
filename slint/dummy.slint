@@ -1,9 +1,10 @@
 // Dummy XML (Settings > Dummy XML, engineer): one cycle typed by hand, saved where you choose.
-// Average, status, shift and shift date follow what is typed until they are changed by hand.
+// Average, shift and shift date follow what is typed until they are changed by hand. The status is only
+// shown: it always follows the screwdrivers, as in a live cycle, so the file never contradicts itself.
 
 import { Theme } from "theme.slint";
 import { Store, DummyData } from "store.slint";
-import { Enter, Card, PageHead, Btn, Input, Combo, Choice, Label, Row, Note, HeadCell, BodyCell } from "widgets.slint";
+import { Enter, Card, PageHead, Btn, Input, Combo, Label, Row, Note, HeadCell, BodyCell } from "widgets.slint";
 
 component Line inherits Row {
     height: Theme.control;
@@ -141,19 +142,24 @@ export component DummyPage inherits Rectangle {
                 }
                 Column {
                     title: "Result and time";
-                    Auto {
+                    Line {
                         label: "Status";
-                        by-hand <=> Store.x-hand-status;
-                        Choice {
-                            items: ["OK", "NG"];
-                            property <int> now: Store.x-status == "OK" ? 0 : Store.x-status == "NG" ? 1 : -1;
-                            index: self.now;
-                            changed now => {
-                                self.index = self.now;
-                            }
-                            picked(i) => {
-                                Store.x-hand-status = true;
-                                Store.x-status = i == 0 ? "OK" : "NG";
+                        Rectangle {
+                            property <string> tone: Store.x-status == "OK" ? "ok" : Store.x-status == "NG" ? "ng" : "";
+                            height: Theme.control;
+                            horizontal-stretch: 1;
+                            background: Theme.tint(self.tone);
+                            border-radius: Theme.r-md;
+                            Text {
+                                x: 1.1 * Theme.rem;
+                                width: parent.width - 2.2 * Theme.rem;
+                                height: parent.height;
+                                text: Store.x-status == "" ? "A value is missing" : Store.x-status + ", from the readings";
+                                color: Theme.tone(parent.tone);
+                                font-size: Theme.t-body;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
                     }

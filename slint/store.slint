@@ -450,7 +450,7 @@ export global Store {
     in-out property <int> x-count: 4;
     // always four, the page shows those in use
     in-out property <[DummyData]> x-rows;
-    in-out property <string> x-status;
+    in property <string> x-status;
     in-out property <string> x-shift;
     in-out property <string> x-sdate;
     in-out property <string> x-date;
@@ -459,7 +459,6 @@ export global Store {
     in property <string> x-note;
     in property <string> x-note-tone;
     // these are worked out until typed in by hand
-    in-out property <bool> x-hand-status;
     in-out property <bool> x-hand-shift;
     in-out property <bool> x-hand-sdate;
     callback x-fill();
