@@ -657,8 +657,10 @@ fn the_xml_holds_what_was_entered() {
         let (sh, sd) = Settings::default().shift.at(r.time);
         let shown: Vec<String> = values[i].iter().map(|v| format!("{}0", v)).collect();
         let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
-        let mut want = pairs(&[("BU", "CISCO"), ("Model", "FIC30480"), ("Station", &p.station), ("Jig_Name", &p.jig), ("No_of_Screwdriver", &drivers)]);
+        let top = pairs(&[("BU", "CISCO"), ("Model", "FIC30480"), ("Station", &p.station), ("Jig_Name", &p.jig), ("No_of_Screwdriver", &drivers)]);
+        let mut want = Vec::new();
         for d in 0..=i {
+            want.extend(top.clone());
             want.extend(driver_elements(d + 1, &sns[i][d], ["8.00", "9.00", "7.00"], &shown, results[i].0, results[i].1));
         }
         let all = if results[i].1 == "OK" { "OKALL" } else { "NG" };
@@ -726,14 +728,14 @@ fn the_dummy_xml_holds_what_was_typed() {
         let entries = xmlout::entries(&file).unwrap();
         assert_eq!(entries.len(), 1, "{}", st.get_x_note());
         let (station, drivers) = (format!("X{}", need), need.to_string());
-        let mut want = pairs(&[("BU", "BU-X"), ("Model", "M-X"), ("Station", &station), ("Jig_Name", "JIG-X"), ("No_of_Screwdriver", &drivers)]);
+        let top = pairs(&[("BU", "BU-X"), ("Model", "M-X"), ("Station", &station), ("Jig_Name", "JIG-X"), ("No_of_Screwdriver", &drivers)]);
         let all = [
             driver_elements(1, "X-1", ["8.00", "9.00", "7.00"], &["8.00", "8.50"], "8.25", "OK"),
             driver_elements(2, "X-2", ["12.00", "13.00", "11.00"], &["12.00", "12.20"], "12.10", "OK"),
             driver_elements(3, "X-3", ["4.00", "5.00", "3.00"], &["4.00", "6.00"], "5.00", "NG"),
             driver_elements(4, "X-4", ["20.00", "21.00", "19.00"], &["20.00", "20.50"], "20.25", "OK"),
         ];
-        want.extend(all[..need as usize].concat());
+        let mut want: Vec<_> = all[..need as usize].iter().flat_map(|d| [top.clone(), d.clone()].concat()).collect();
         want.extend(pairs(&[("Status", "OKALL"), ("Shift", "A"), ("Shift_Date", "2026-12-11"), ("Date_Time", "2026-12-11 14:05:00"), ("Device", "DEV")]));
         assert_eq!(elements(&entries[0]), want);
     }

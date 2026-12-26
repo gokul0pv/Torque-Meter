@@ -72,13 +72,13 @@ The line carries no unit: set the meter's unit on the Torque Meter tab.
   history (file open elsewhere) is tried again; at closing it goes to `history_YYYY-MM_more.csv`,
   which is read like the others.
 - XML folder: `<Station>.xml` (name as typed); a station whose file is still there gets one more
-  `<LogEntry>`. UTF-8 with declaration, CRLF, indented. Since 1.5, in this order: BU, Model, Station,
-  Jig_Name, No_of_Screwdriver; then a block for each screwdriver the station uses, every name ending
+  `<LogEntry>`. UTF-8 with declaration, CRLF, indented. Since 1.6, for each screwdriver the station uses:
+  BU, Model, Station, Jig_Name, No_of_Screwdriver (the same every time), then its block, every name ending
   with its number (`_1` to `_4`): Screwdriver_SN_1, Torque_Unit_1, Set_Torque_1, Hi_Torque_1,
   Low_Torque_1, No_of_Count_1, Torque_1st_1 … Torque_5th_1, Average_Torque_1, Screwdriver_Status_1
-  (OK or NG); then Status (`OKALL` when every screwdriver is OK, else `NG`), Shift, Shift_Date,
+  (OK or NG). After the last one: Status (`OKALL` when every screwdriver is OK, else `NG`), Shift, Shift_Date,
   Date_Time, Device. A screwdriver the station does not use is left out; readings above the no. of
-  count are empty. Up to 1.4 the names of screwdriver 1 had no number and unused ones were there,
+  count are empty. In 1.5 the station stood only once, at the top. Up to 1.4 the names of screwdriver 1 had no number and unused ones were there,
   empty: a program that reads these files must know the new names. Settings: XML on/off, and OK only
   (off = NG cycles get an XML with Status NG).
 - CSV (history, Analyse and the last 30 cycles): one row for each cycle. Date_Time, BU, Model,

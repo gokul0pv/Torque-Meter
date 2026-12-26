@@ -1,5 +1,6 @@
 //! The XML written for a cycle (OK, and NG when Settings says so), in the shape Gokul gave on
-//! 2026-12-26: declaration, CRLF line ends, indented, one block for each screwdriver the station uses.
+//! 2026-12-26: declaration, CRLF line ends, indented, one block for each screwdriver the station uses,
+//! each with the station's own lines before it.
 //! One file per station (<Station>.xml): a result for a station whose file is still waiting to be
 //! picked up is added as one more <LogEntry>. Written as .tmp and renamed, so a pick-up program
 //! never reads half a file.
@@ -24,17 +25,19 @@ pub fn num(v: f64) -> String {
     format!("{:.2}", v)
 }
 
-/// The elements of one cycle in file order: the station, a block for each screwdriver it uses (every
-/// name ends with the screwdriver's number, the first one's too), then the whole cycle's result.
+/// The elements of one cycle in file order: for each screwdriver the station uses, the station and then
+/// the screwdriver's block (every name in it ends with its number, the first one's too); then the whole
+/// cycle's result.
 pub fn fields(p: &Program, o: &Outcome, device: &str, sns: &[String]) -> Vec<(String, String)> {
-    let mut f: Vec<(String, String)> = vec![
-        ("BU".into(), p.bu.clone()),
-        ("Model".into(), p.model.clone()),
-        ("Station".into(), p.station.clone()),
-        ("Jig_Name".into(), p.jig.clone()),
-        ("No_of_Screwdriver".into(), p.screwdrivers().to_string()),
-    ];
+    let mut f: Vec<(String, String)> = Vec::new();
     for (d, c) in o.checks.iter().enumerate().take(p.screwdrivers() as usize) {
+        f.extend([
+            ("BU".into(), p.bu.clone()),
+            ("Model".into(), p.model.clone()),
+            ("Station".into(), p.station.clone()),
+            ("Jig_Name".into(), p.jig.clone()),
+            ("No_of_Screwdriver".into(), p.screwdrivers().to_string()),
+        ]);
         let mut put = |name: &str, v: String| f.push((format!("{}_{}", name, d + 1), v));
         put("Screwdriver_SN", sns.get(d).cloned().unwrap_or_default());
         put("Torque_Unit", p.unit.key().into());
@@ -60,11 +63,11 @@ pub fn fields(p: &Program, o: &Outcome, device: &str, sns: &[String]) -> Vec<(St
 /// `<LogEntry>…</LogEntry>`; the spaces before its first line are put there by `wrap`.
 fn entry(fields: &[(String, String)]) -> String {
     let mut s = String::from("<LogEntry>\r\n");
-    for (k, v) in fields {
-        // an empty line before each group, and the screwdriver's number as a comment
+    for (i, (k, v)) in fields.iter().enumerate() {
+        // an empty line before each group but the first, and the screwdriver's number as a comment
         if let Some(n) = k.strip_prefix("Screwdriver_SN_") {
             s.push_str(&format!("\r\n    <!-- Screwdriver {n} -->\r\n"));
-        } else if matches!(k.as_str(), "No_of_Screwdriver" | "Status" | "Shift") {
+        } else if i > 0 && matches!(k.as_str(), "BU" | "No_of_Screwdriver" | "Status" | "Shift") {
             s.push_str("\r\n");
         }
         s.push_str(&format!("    <{k}>{}</{k}>\r\n", esc(v)));
@@ -423,6 +426,50 @@ mod tests {
         save_document(&d, &f).unwrap();
         assert_eq!(std::fs::read_to_string(&d).unwrap(), document(&f));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_station_stands_before_every_screwdriver() {
+        let two = Torque { set: 5.0, max: 5.5, low: 4.5 };
+        let p = Program { bu: "B".into(), model: "M".into(), station: "ST".into(), unit: Unit::LbfIn, set: 6.0, max: 6.5, low: 5.5, more: vec![two], count: 1, jig: "J".into(), drivers: 2 };
+        let time = chrono::Local.with_ymd_and_hms(2026, 12, 26, 15, 29, 38).unwrap();
+        let o = Outcome { checks: vec![Check::new(p.torque(0), &[6.1]), Check::new(two, &[4.6])], ok: true, time, shift: "B".into(), shift_date: "2026-12-26".into() };
+        let top = "    <BU>B</BU>\n    <Model>M</Model>\n    <Station>ST</Station>\n    <Jig_Name>J</Jig_Name>\n\n    <No_of_Screwdriver>2</No_of_Screwdriver>\n\n";
+        let driver = |d: u32, sn: &str, t: [&str; 3], v: &str| format!(
+            "    <!-- Screwdriver {d} -->\n    <Screwdriver_SN_{d}>{sn}</Screwdriver_SN_{d}>\n    <Torque_Unit_{d}>lbf.in</Torque_Unit_{d}>\n    <Set_Torque_{d}>{}</Set_Torque_{d}>\n    <Hi_Torque_{d}>{}</Hi_Torque_{d}>\n    <Low_Torque_{d}>{}</Low_Torque_{d}>\n    <No_of_Count_{d}>1</No_of_Count_{d}>\n    <Torque_1st_{d}>{v}</Torque_1st_{d}>\n    <Torque_2nd_{d}></Torque_2nd_{d}>\n    <Torque_3rd_{d}></Torque_3rd_{d}>\n    <Torque_4th_{d}></Torque_4th_{d}>\n    <Torque_5th_{d}></Torque_5th_{d}>\n    <Average_Torque_{d}>{v}</Average_Torque_{d}>\n    <Screwdriver_Status_{d}>OK</Screwdriver_Status_{d}>\n\n",
+            t[0], t[1], t[2]);
+        let want = format!("{DECLARATION}\n<LogEntries>\n  <LogEntry>\n{top}{}{top}{}    <Status>OKALL</Status>\n\n    <Shift>B</Shift>\n    <Shift_Date>2026-12-26</Shift_Date>\n    <Date_Time>2026-12-26 15:29:38</Date_Time>\n    <Device>KTM-150</Device>\n  </LogEntry>\n</LogEntries>\n",
+            driver(1, "S1", ["6.00", "6.50", "5.50"], "6.10"), driver(2, "S2", ["5.00", "5.50", "4.50"], "4.60"));
+        assert_eq!(document(&fields(&p, &o, "KTM-150", &["S1".into(), "S2".into()])), want.replace('\n', "\r\n"));
+    }
+
+    /// Writes every file of the folder STM_SAMPLES anew from its own values: the same bytes must come out.
+    /// The samples are real stations, so they stay out of this repository.
+    #[test]
+    #[ignore = "needs STM_SAMPLES"]
+    fn the_samples_come_out_byte_for_byte() {
+        let mut seen = 0;
+        for file in std::fs::read_dir(std::env::var("STM_SAMPLES").unwrap()).unwrap() {
+            let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            let get = |k: &str| text.split_once(&format!("<{k}>")).unwrap_or_else(|| panic!("no {k}")).1.split_once('<').unwrap().0.to_string();
+            let n = |k: String| get(&k).parse::<f64>().unwrap();
+            let drivers: u32 = get("No_of_Screwdriver").parse().unwrap();
+            let torques: Vec<Torque> = (1..=drivers).map(|d| Torque { set: n(format!("Set_Torque_{d}")), max: n(format!("Hi_Torque_{d}")), low: n(format!("Low_Torque_{d}")) }).collect();
+            let checks: Vec<Check> = torques.iter().zip(1..).map(|(t, d)| {
+                Check::new(*t, &["1st", "2nd", "3rd", "4th", "5th"].map(|i| n(format!("Torque_{i}_{d}"))))
+            }).collect();
+            let sns: Vec<String> = (1..=drivers).map(|d| get(&format!("Screwdriver_SN_{d}"))).collect();
+            assert_eq!(get("Torque_Unit_1"), "lbf.in");
+            let p = Program {
+                bu: get("BU"), model: get("Model"), station: get("Station"), unit: Unit::LbfIn, set: torques[0].set, max: torques[0].max, low: torques[0].low,
+                more: torques[1..].to_vec(), count: 5, jig: get("Jig_Name"), drivers,
+            };
+            let time = chrono::NaiveDateTime::parse_from_str(&get("Date_Time"), "%Y-%m-%d %H:%M:%S").unwrap().and_local_timezone(chrono::Local).unwrap();
+            let o = Outcome { ok: checks.iter().all(|c| c.ok()), checks, time, shift: get("Shift"), shift_date: get("Shift_Date") };
+            assert_eq!(document(&fields(&p, &o, &get("Device"), &sns)), text);
+            seen += 1;
+        }
+        assert!(seen > 0);
     }
 
     #[test]
