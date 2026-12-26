@@ -116,13 +116,13 @@ impl Program {
 
 /// Checks a program before it is saved. `editing` is the index being replaced, if any.
 pub fn validate(p: &Program, all: &[Program], editing: Option<usize>) -> Result<(), String> {
-    let bad = |c: char| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
     for (name, v) in [("BU", &p.bu), ("Model", &p.model), ("Station", &p.station)] {
         if v.trim().is_empty() {
             return Err(format!("{} is empty", name));
         }
-        if v.chars().any(|c| bad(c) || c.is_control()) {
-            return Err(format!("{} cannot contain \\ / : * ? \" < > |", name));
+        // any character that can be typed is good (I/O_CARD): xmlout::station_file makes the file name
+        if v.chars().any(|c| c.is_control()) {
+            return Err(format!("{} has characters that cannot be used", name));
         }
         if v.trim().chars().count() > 150 {
             return Err(format!("{} is longer than 150 characters", name));
@@ -264,7 +264,12 @@ mod tests {
         assert!(validate(&Program { count: 6, ..p.clone() }, &[], None).is_err());
         assert!(validate(&Program { count: 0, ..p.clone() }, &[], None).is_err());
         assert!(validate(&Program { model: " ".into(), ..p.clone() }, &[], None).is_err());
-        assert!(validate(&Program { station: "a/b".into(), ..p.clone() }, &[], None).is_err());
+        // every special character is good in a name, only control characters are not
+        let all = "I/O \\ : * ? \" < > | & ' , ; # % = @ + ~ ` ^ $ ! ( ) [ ] { } µ é";
+        let named = Program { bu: all.into(), model: all.into(), station: all.into(), jig: all.into(), ..p.clone() };
+        assert!(validate(&named, &[], None).is_ok());
+        assert_eq!(Program::from_json(&serde_json::from_str(&named.to_json().to_string()).unwrap()).unwrap(), named);
+        assert_eq!(validate(&Program { station: "a\tb".into(), ..p.clone() }, &[], None).unwrap_err(), "Station has characters that cannot be used");
         let dup = Program { bu: "cisco".into(), ..p.clone() };
         assert!(validate(&dup, &[p.clone()], None).is_err());
         assert!(validate(&dup, &[p.clone()], Some(0)).is_ok());

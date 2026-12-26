@@ -71,7 +71,8 @@ The line carries no unit: set the meter's unit on the Torque Meter tab.
   `XMLFiles_unsent/` (cycles whose XML folder was unreachable; sent first when it is back). A cycle that could not be added to its month's
   history (file open elsewhere) is tried again; at closing it goes to `history_YYYY-MM_more.csv`,
   which is read like the others.
-- XML folder: `<Station>.xml` (name as typed); a station whose file is still there gets one more
+- XML folder: `<Station>.xml` (name as typed; what Windows forbids in a file name, `\ / : * ? " < > |`,
+  becomes `_`: `I/O_CARD` gives `I_O_CARD.xml`, with `I/O_CARD` inside); a station whose file is still there gets one more
   `<LogEntry>`. UTF-8 with declaration, CRLF, indented. Since 1.6, for each screwdriver the station uses:
   BU, Model, Station, Jig_Name, No_of_Screwdriver (the same every time), then its block, every name ending
   with its number (`_1` to `_4`): Screwdriver_SN_1, Torque_Unit_1, Set_Torque_1, Hi_Torque_1,

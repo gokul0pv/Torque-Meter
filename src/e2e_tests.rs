@@ -229,6 +229,41 @@ fn from_an_empty_program_to_the_xml_of_a_cycle_with_four_screwdrivers() {
 }
 
 #[test]
+fn special_characters_in_every_name_box() {
+    const ODD: &str = "I/O \\ : * ? \" < > | & ' , ; # % = @ + ~ ( ) [ ] { }";
+    let name = |n: &str| format!("{n} {ODD}");
+    let (bu, model, station, jig, sn) = (name("BU"), name("MD"), name("ST"), name("JIG"), name("SN"));
+    let (p, dir) = Person::with("e2e_special", &[]);
+    p.sign_in("Program");
+    p.button("New program");
+    p.typed(&format!("{bu}\n{model}\n1\n{station}\n{jig}\n\n2\n8\n9\n7\n"));
+    p.must_see("Saved");
+    let saved = p.on_disk();
+    assert_eq!(saved.iter().map(|p| [&p.bu, &p.model, &p.station, &p.jig]).collect::<Vec<_>>(), [[&bu, &model, &station, &jig]]);
+    p.button("Sign out");
+    for (field, name) in [("BU", &bu), ("Model", &model), ("Station", &station)] {
+        if p.value(field) != *name {
+            p.click(Role::TextInput, field);
+            p.click(Role::ListItem, name);
+        }
+        assert_eq!(p.value(field), *name);
+    }
+    p.typed(&format!("{sn}\n"));
+    p.meter(&["8.0", "8.2"]);
+    assert_eq!(p.verdict(), "OK");
+    // Windows forbids nine of them in a file name: a _ there, the names inside are as typed
+    let file = "ST I_O _ _ _ _ _ _ _ _ & ' , ; # % = @ + ~ ( ) [ ] { }.xml";
+    let entries = xmlout::entries(&dir.join("xml").join(file)).unwrap();
+    assert_eq!(entries.len(), 1);
+    let xml = elements(&entries[0]);
+    let x = |name: &str| xml.iter().find(|e| e.0 == name).unwrap().1.as_str();
+    assert_eq!([x("BU"), x("Model"), x("Station"), x("Jig_Name"), x("Screwdriver_SN_1")], [&bu, &model, &station, &jig, &sn]);
+    // and the same after the history is read back
+    let back = crate::history::load_all(&dir.join("data"));
+    assert_eq!(back.iter().map(|r| [&r.bu, &r.model, &r.station, &r.jig, &r.sns[0]]).collect::<Vec<_>>(), [[&bu, &model, &station, &jig, &sn]]);
+}
+
+#[test]
 fn an_ng_cycle_undo_reset_the_chart_and_its_csv() {
     let (p, dir) = Person::with("e2e_ng", &[four()]);
     p.typed("A\nB\nC\nD\n");
