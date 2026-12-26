@@ -220,9 +220,9 @@ fn from_an_empty_program_to_the_xml_of_a_cycle_with_four_screwdrivers() {
     let entries = xmlout::entries(&dir.join("xml").join("S4.xml")).unwrap();
     let xml = elements(&entries[0]);
     let x = |name: &str| xml.iter().find(|e| e.0 == name).unwrap().1.as_str();
-    assert_eq!([x("Screwdriver_SN"), x("Screwdriver_SN_2"), x("Screwdriver_SN_3"), x("Screwdriver_SN_4")], ["KTM-A", "KTM-B", "KTM-C", "KTM-D"]);
-    assert_eq!([x("Average_Torque"), x("Average_Torque_2"), x("Average_Torque_3"), x("Average_Torque_4")], ["8.10", "12.10", "4.10", "21.25"]);
-    assert_eq!([x("Hi_Torque_4"), x("Screwdriver_Status_4"), x("Status")], ["22.50", "OK", "OK"]);
+    assert_eq!([x("Screwdriver_SN_1"), x("Screwdriver_SN_2"), x("Screwdriver_SN_3"), x("Screwdriver_SN_4")], ["KTM-A", "KTM-B", "KTM-C", "KTM-D"]);
+    assert_eq!([x("Average_Torque_1"), x("Average_Torque_2"), x("Average_Torque_3"), x("Average_Torque_4")], ["8.10", "12.10", "4.10", "21.25"]);
+    assert_eq!([x("Hi_Torque_4"), x("Screwdriver_Status_4"), x("Status")], ["22.50", "OK", "OKALL"]);
     // signed out: the other pages are closed again
     p.tab("Analyse");
     p.must_see("Engineer sign in");
@@ -392,7 +392,7 @@ fn settings_and_the_dummy_xml_by_mouse() {
     p.button("Generate XML");
     let xml = elements(&xmlout::entries(&file).unwrap()[0]);
     let x = |name: &str| xml.iter().find(|e| e.0 == name).unwrap().1.as_str();
-    assert_eq!([x("Torque_1st"), x("Average_Torque"), x("Status"), x("Screwdriver_SN_4"), x("Average_Torque_4")], ["8.50", "8.25", "OK", "D", "20.00"]);
+    assert_eq!([x("Torque_1st_1"), x("Average_Torque_1"), x("Status"), x("Screwdriver_SN_4"), x("Average_Torque_4")], ["8.50", "8.25", "OKALL", "D", "20.00"]);
     p.button("Back to Settings");
     p.must_see("Files");
 }

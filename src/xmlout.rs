@@ -1,5 +1,5 @@
-//! The XML written for a cycle (OK, and NG when Settings says so), in the same shape as Smart Screw Driver's vendor files:
-//! no declaration, CRLF line ends, <LogEntries><LogEntry>, no newline after the last tag.
+//! The XML written for a cycle (OK, and NG when Settings says so), in the shape Gokul gave on
+//! 2026-12-26: declaration, CRLF line ends, indented, one block for each screwdriver the station uses.
 //! One file per station (<Station>.xml): a result for a station whose file is still waiting to be
 //! picked up is added as one more <LogEntry>. Written as .tmp and renamed, so a pick-up program
 //! never reads half a file.
@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::cycle::Outcome;
-use crate::programs::{Program, MAX_DRIVERS};
+use crate::programs::Program;
 
 pub fn esc(v: &str) -> String {
     // XML 1.0 has no way to write these: one of them makes the whole file unreadable
@@ -24,81 +24,82 @@ pub fn num(v: f64) -> String {
     format!("{:.2}", v)
 }
 
+/// The elements of one cycle in file order: the station, a block for each screwdriver it uses (every
+/// name ends with the screwdriver's number, the first one's too), then the whole cycle's result.
 pub fn fields(p: &Program, o: &Outcome, device: &str, sns: &[String]) -> Vec<(String, String)> {
-    // every SN element is always there; those the station does not use stay empty
-    let sn = |i: usize| sns.get(i).filter(|_| i < p.screwdrivers() as usize).cloned().unwrap_or_default();
     let mut f: Vec<(String, String)> = vec![
         ("BU".into(), p.bu.clone()),
         ("Model".into(), p.model.clone()),
         ("Station".into(), p.station.clone()),
         ("Jig_Name".into(), p.jig.clone()),
         ("No_of_Screwdriver".into(), p.screwdrivers().to_string()),
-        ("Screwdriver_SN".into(), sn(0)),
-        ("Screwdriver_SN_2".into(), sn(1)),
-        ("Screwdriver_SN_3".into(), sn(2)),
-        ("Torque_Unit".into(), p.unit.key().into()),
-        ("Set_Torque".into(), num(p.set)),
-        ("Hi_Torque".into(), num(p.max)),
-        ("Low_Torque".into(), num(p.low)),
-        ("No_of_Count".into(), format!("{}/{}", o.checks.first().map_or(0, |c| c.values.len()), p.count)),
     ];
-    const ORD: [&str; 5] = ["1st", "2nd", "3rd", "4th", "5th"];
-    // the readings and average of the screwdriver at `d`; `tail`: "" for the first, then "_2", "_3"
-    let readings = |f: &mut Vec<(String, String)>, d: usize, tail: &str| {
-        let c = o.checks.get(d);
-        for (i, name) in ORD.iter().enumerate() {
-            f.push((format!("Torque_{}{}", name, tail), c.and_then(|c| c.values.get(i)).map(|v| num(*v)).unwrap_or_default()));
+    for (d, c) in o.checks.iter().enumerate().take(p.screwdrivers() as usize) {
+        let mut put = |name: &str, v: String| f.push((format!("{}_{}", name, d + 1), v));
+        put("Screwdriver_SN", sns.get(d).cloned().unwrap_or_default());
+        put("Torque_Unit", p.unit.key().into());
+        put("Set_Torque", num(c.torque.set));
+        put("Hi_Torque", num(c.torque.max));
+        put("Low_Torque", num(c.torque.low));
+        put("No_of_Count", c.values.len().to_string());
+        // all five are always there; those above No. of count stay empty
+        for (i, name) in ["Torque_1st", "Torque_2nd", "Torque_3rd", "Torque_4th", "Torque_5th"].iter().enumerate() {
+            put(name, c.values.get(i).map(|v| num(*v)).unwrap_or_default());
         }
-        f.push((format!("Average_Torque{}", tail), c.map(|c| num(c.ave)).unwrap_or_default()));
-    };
-    readings(&mut f, 0, "");
-    f.push(("Status".into(), if o.ok { "OK".into() } else { "NG".into() }));
+        put("Average_Torque", num(c.ave));
+        put("Screwdriver_Status", if c.ok() { "OK" } else { "NG" }.into());
+    }
+    f.push(("Status".into(), if o.ok { "OKALL" } else { "NG" }.into()));
     f.push(("Shift".into(), o.shift.clone()));
     f.push(("Shift_Date".into(), o.shift_date.clone()));
     f.push(("Date_Time".into(), o.time.format("%Y-%m-%d %H:%M:%S").to_string()));
     f.push(("Device".into(), device.into()));
-    // what a version added comes after everything the one before it wrote: a reader of those files
-    // finds each element where it was. Always there, empty where the station does not use them.
-    // 1.3 added the torque of screwdrivers 2 and 3
-    let torque = |f: &mut Vec<(String, String)>, d: usize| {
-        let tail = format!("_{}", d + 1);
-        let t = o.checks.get(d).map(|c| c.torque);
-        for (name, v) in [("Set_Torque", t.map(|t| t.set)), ("Hi_Torque", t.map(|t| t.max)), ("Low_Torque", t.map(|t| t.low))] {
-            f.push((format!("{}{}", name, tail), v.map(num).unwrap_or_default()));
-        }
-        readings(f, d, &tail);
-    };
-    // Status is the whole cycle's, these are each screwdriver's own
-    let status = |f: &mut Vec<(String, String)>, d: usize| {
-        let word = o.checks.get(d).map(|c| if c.ok() { "OK" } else { "NG" }).unwrap_or("");
-        f.push((if d == 0 { "Screwdriver_Status".into() } else { format!("Screwdriver_Status_{}", d + 1) }, word.into()));
-    };
-    for d in 1..3 {
-        torque(&mut f, d);
-    }
-    for d in 0..3 {
-        status(&mut f, d);
-    }
-    // 1.4 added screwdriver 4
-    for d in 3..MAX_DRIVERS as usize {
-        f.push((format!("Screwdriver_SN_{}", d + 1), sn(d)));
-        torque(&mut f, d);
-        status(&mut f, d);
-    }
     f
 }
 
+/// `<LogEntry>…</LogEntry>`; the spaces before its first line are put there by `wrap`.
 fn entry(fields: &[(String, String)]) -> String {
     let mut s = String::from("<LogEntry>\r\n");
     for (k, v) in fields {
-        s.push_str(&format!("<{k}>{}</{k}>\r\n", esc(v)));
+        // an empty line before each group, and the screwdriver's number as a comment
+        if let Some(n) = k.strip_prefix("Screwdriver_SN_") {
+            s.push_str(&format!("\r\n    <!-- Screwdriver {n} -->\r\n"));
+        } else if matches!(k.as_str(), "No_of_Screwdriver" | "Status" | "Shift") {
+            s.push_str("\r\n");
+        }
+        s.push_str(&format!("    <{k}>{}</{k}>\r\n", esc(v)));
     }
-    s.push_str("</LogEntry>");
+    s.push_str("  </LogEntry>");
     s
 }
 
+const DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+
+/// A whole file: `before` is what it already held between its LogEntries tags, kept as it is.
+fn wrap(before: &str, items: &[String]) -> String {
+    let mut s = format!("{DECLARATION}\r\n<LogEntries>\r\n");
+    let before = before.trim_start_matches(['\r', '\n']).trim_end();
+    if !before.is_empty() {
+        s.push_str(before);
+        s.push_str("\r\n");
+    }
+    for i in items {
+        s.push_str(&format!("  {i}\r\n"));
+    }
+    s.push_str("</LogEntries>\r\n");
+    s
+}
+
+/// What stands between the LogEntries tags of a station file, of this version or an older one
+/// (those had no declaration). None: it is not whole.
+fn inside(text: &str) -> Option<&str> {
+    let t = text.trim_start_matches('\u{feff}').trim();
+    let t = if t.starts_with("<?xml ") { t.split_once("?>")?.1.trim_start() } else { t };
+    t.strip_prefix("<LogEntries>")?.strip_suffix("</LogEntries>")
+}
+
 pub fn document(fields: &[(String, String)]) -> String {
-    format!("<LogEntries>\r\n{}\r\n</LogEntries>", entry(fields))
+    wrap("", &[entry(fields)])
 }
 
 /// Writes a file and waits until it is on the disk: renamed over the old one right after, a power cut
@@ -190,28 +191,17 @@ pub fn entries(path: &Path) -> std::io::Result<Vec<String>> {
 pub fn append_entries(dir: &Path, name: &str, items: &[String]) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(name);
-    let joined = items.join("\r\n");
-    let fresh = || format!("<LogEntries>\r\n{}\r\n</LogEntries>", joined);
     let body = match std::fs::read(&path) {
-        Ok(old) => {
-            // a file in another encoding counts as damaged: "" matches nothing below
-            let t = std::str::from_utf8(&old).unwrap_or("").trim_end();
-            match t.strip_suffix("</LogEntries>") {
-                Some(head) if t.trim_start().trim_start_matches('\u{feff}').starts_with("<LogEntries>") => {
-                    let mut head = head.to_string();
-                    if !head.ends_with("\r\n") {
-                        head.push_str("\r\n");
-                    }
-                    format!("{}{}\r\n</LogEntries>", head, joined)
-                }
-                _ => {
-                    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-                    std::fs::rename(&path, path.with_extension(format!("damaged-{}", stamp)))?;
-                    fresh()
-                }
+        // a file in another encoding counts as damaged
+        Ok(old) => match std::str::from_utf8(&old).ok().and_then(inside) {
+            Some(before) => wrap(before, items),
+            None => {
+                let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                std::fs::rename(&path, path.with_extension(format!("damaged-{}", stamp)))?;
+                wrap("", items)
             }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fresh(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => wrap("", items),
         Err(e) => return Err(e),
     };
     let tmp = path.with_extension("xml.tmp");
@@ -371,26 +361,44 @@ mod tests {
     use crate::units::Unit;
     use chrono::TimeZone;
 
+    fn lines(l: &[&str]) -> String {
+        l.iter().map(|l| format!("{l}\r\n")).collect()
+    }
+
+    #[test]
+    fn a_file_of_an_older_version_gets_the_new_entry_and_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("ktm_older_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ST.xml"), "<LogEntries>\r\n<LogEntry>\r\n<A>old</A>\r\n</LogEntry>\r\n</LogEntries>").unwrap();
+        let f = vec![("A".to_string(), "new".to_string())];
+        append(&dir, "ST.xml", &f).unwrap();
+        append(&dir, "ST.xml", &f).unwrap();
+        let new = "  <LogEntry>\r\n    <A>new</A>\r\n  </LogEntry>\r\n";
+        assert_eq!(std::fs::read_to_string(dir.join("ST.xml")).unwrap(),
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<LogEntries>\r\n<LogEntry>\r\n<A>old</A>\r\n</LogEntry>\r\n{new}{new}</LogEntries>\r\n"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing counted as damaged");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn exact_bytes_and_append() {
         let p = Program { bu: "CISCO".into(), model: "M-1".into(), station: "ST 2".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, more: Vec::new(), count: 3, jig: "JIG-07".into(), drivers: 1 };
         let time = chrono::Local.with_ymd_and_hms(2026, 12, 11, 10, 42, 59).unwrap();
         let o = Outcome { checks: vec![Check::new(p.torque(0), &[8.0, 8.2, 7.9])], ok: true, time, shift: "A".into(), shift_date: "2026-12-11".into() };
         let f = fields(&p, &o, "KTM-150", &["SN0001".to_string()]);
-        let one = concat!(
-            "<LogEntry>\r\n<BU>CISCO</BU>\r\n<Model>M-1</Model>\r\n<Station>ST 2</Station>\r\n<Jig_Name>JIG-07</Jig_Name>\r\n<No_of_Screwdriver>1</No_of_Screwdriver>\r\n",
-            "<Screwdriver_SN>SN0001</Screwdriver_SN>\r\n<Screwdriver_SN_2></Screwdriver_SN_2>\r\n<Screwdriver_SN_3></Screwdriver_SN_3>\r\n",
-            "<Torque_Unit>lbf.in</Torque_Unit>\r\n<Set_Torque>8.00</Set_Torque>\r\n<Hi_Torque>9.00</Hi_Torque>\r\n",
-            "<Low_Torque>7.00</Low_Torque>\r\n<No_of_Count>3/3</No_of_Count>\r\n",
-            "<Torque_1st>8.00</Torque_1st>\r\n<Torque_2nd>8.20</Torque_2nd>\r\n<Torque_3rd>7.90</Torque_3rd>\r\n",
-            "<Torque_4th></Torque_4th>\r\n<Torque_5th></Torque_5th>\r\n",
-            "<Average_Torque>8.03</Average_Torque>\r\n<Status>OK</Status>\r\n<Shift>A</Shift>\r\n<Shift_Date>2026-12-11</Shift_Date>\r\n<Date_Time>2026-12-11 10:42:59</Date_Time>\r\n",
-            "<Device>KTM-150</Device>\r\n",
-            "<Set_Torque_2></Set_Torque_2>\r\n<Hi_Torque_2></Hi_Torque_2>\r\n<Low_Torque_2></Low_Torque_2>\r\n<Torque_1st_2></Torque_1st_2>\r\n<Torque_2nd_2></Torque_2nd_2>\r\n<Torque_3rd_2></Torque_3rd_2>\r\n<Torque_4th_2></Torque_4th_2>\r\n<Torque_5th_2></Torque_5th_2>\r\n<Average_Torque_2></Average_Torque_2>\r\n",
-            "<Set_Torque_3></Set_Torque_3>\r\n<Hi_Torque_3></Hi_Torque_3>\r\n<Low_Torque_3></Low_Torque_3>\r\n<Torque_1st_3></Torque_1st_3>\r\n<Torque_2nd_3></Torque_2nd_3>\r\n<Torque_3rd_3></Torque_3rd_3>\r\n<Torque_4th_3></Torque_4th_3>\r\n<Torque_5th_3></Torque_5th_3>\r\n<Average_Torque_3></Average_Torque_3>\r\n",
-            "<Screwdriver_Status>OK</Screwdriver_Status>\r\n<Screwdriver_Status_2></Screwdriver_Status_2>\r\n<Screwdriver_Status_3></Screwdriver_Status_3>\r\n",
-            "<Screwdriver_SN_4></Screwdriver_SN_4>\r\n<Set_Torque_4></Set_Torque_4>\r\n<Hi_Torque_4></Hi_Torque_4>\r\n<Low_Torque_4></Low_Torque_4>\r\n<Torque_1st_4></Torque_1st_4>\r\n<Torque_2nd_4></Torque_2nd_4>\r\n<Torque_3rd_4></Torque_3rd_4>\r\n<Torque_4th_4></Torque_4th_4>\r\n<Torque_5th_4></Torque_5th_4>\r\n<Average_Torque_4></Average_Torque_4>\r\n<Screwdriver_Status_4></Screwdriver_Status_4>\r\n</LogEntry>");
-        assert_eq!(document(&f), format!("<LogEntries>\r\n{}\r\n</LogEntries>", one));
+        let one = lines(&[
+            "  <LogEntry>", "    <BU>CISCO</BU>", "    <Model>M-1</Model>", "    <Station>ST 2</Station>", "    <Jig_Name>JIG-07</Jig_Name>", "",
+            "    <No_of_Screwdriver>1</No_of_Screwdriver>", "",
+            "    <!-- Screwdriver 1 -->", "    <Screwdriver_SN_1>SN0001</Screwdriver_SN_1>", "    <Torque_Unit_1>lbf.in</Torque_Unit_1>",
+            "    <Set_Torque_1>8.00</Set_Torque_1>", "    <Hi_Torque_1>9.00</Hi_Torque_1>", "    <Low_Torque_1>7.00</Low_Torque_1>", "    <No_of_Count_1>3</No_of_Count_1>",
+            "    <Torque_1st_1>8.00</Torque_1st_1>", "    <Torque_2nd_1>8.20</Torque_2nd_1>", "    <Torque_3rd_1>7.90</Torque_3rd_1>", "    <Torque_4th_1></Torque_4th_1>", "    <Torque_5th_1></Torque_5th_1>",
+            "    <Average_Torque_1>8.03</Average_Torque_1>", "    <Screwdriver_Status_1>OK</Screwdriver_Status_1>", "",
+            "    <Status>OKALL</Status>", "",
+            "    <Shift>A</Shift>", "    <Shift_Date>2026-12-11</Shift_Date>", "    <Date_Time>2026-12-11 10:42:59</Date_Time>", "    <Device>KTM-150</Device>", "  </LogEntry>",
+        ]);
+        let (top, end) = ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<LogEntries>\r\n", "</LogEntries>\r\n");
+        assert_eq!(document(&f), format!("{top}{one}{end}"));
         assert_eq!(station_file(&p), "ST 2.xml");
         let long = Program { station: "MARIPOSA_CPU_&_POWER_PVBA_SCREWING -07".into(), ..p.clone() };
         assert_eq!(station_file(&long), "MARIPOSA_CPU_&_POWER_PVBA_SCREWING -07.xml");
@@ -402,7 +410,7 @@ mod tests {
         let a = append(&dir, "ST 2.xml", &f).unwrap();
         let b = append(&dir, "ST 2.xml", &f).unwrap();
         assert_eq!(a, b);
-        assert_eq!(std::fs::read_to_string(&a).unwrap(), format!("<LogEntries>\r\n{}\r\n{}\r\n</LogEntries>", one, one));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), format!("{top}{one}{one}{end}"));
         assert!(!dir.join("ST 2.xml.tmp").exists());
         // a damaged file is kept aside, never overwritten
         std::fs::write(dir.join("ST-3.xml"), "<LogEntries>\r\n<LogEn").unwrap();
@@ -424,30 +432,30 @@ mod tests {
         let torques = [Torque { set: 8.0, max: 9.0, low: 7.0 }, Torque { set: 12.0, max: 13.0, low: 11.0 }, Torque { set: 4.0, max: 5.0, low: 3.0 }, Torque { set: 20.0, max: 21.0, low: 19.0 }];
         let checks: Vec<Check> = torques.iter().zip([8.0, 8.5, 4.2, 20.5]).map(|(t, v)| Check::new(*t, &[v])).collect();
         let sns: Vec<String> = vec!["A&1".into(), "B2".into(), "C3".into(), "D4".into()];
-        let tail = |a: &str, b: &str, c: &str, n: u32| format!(
-            "<Station>ST1</Station>\r\n<Jig_Name>J&lt;1&gt;</Jig_Name>\r\n<No_of_Screwdriver>{n}</No_of_Screwdriver>\r\n<Screwdriver_SN>{a}</Screwdriver_SN>\r\n<Screwdriver_SN_2>{b}</Screwdriver_SN_2>\r\n<Screwdriver_SN_3>{c}</Screwdriver_SN_3>\r\n<Torque_Unit>");
-        for (n, want) in [(1, tail("A&amp;1", "", "", 1)), (2, tail("A&amp;1", "B2", "", 2)), (3, tail("A&amp;1", "B2", "C3", 3)), (4, tail("A&amp;1", "B2", "C3", 4))] {
+        for n in 1..=4u32 {
             let p = Program { bu: "B".into(), model: "M".into(), station: "ST1".into(), unit: Unit::LbfIn, set: 8.0, max: 9.0, low: 7.0, more: torques[1..n as usize].to_vec(), count: 1, jig: "J<1>".into(), drivers: n };
             let o = Outcome { checks: checks[..n as usize].to_vec(), ok: n == 1, time, shift: "A".into(), shift_date: "2026-12-11".into() };
             // as many SNs as screwdrivers, and more than that: only the station's own are written
             for given in [&sns[..n as usize], &sns[..]] {
                 let text = document(&fields(&p, &o, "KTM-150", given));
-                assert!(text.contains(&want), "{}", text);
-                let has = |tag: &str, v: &str, at: u32| assert!(text.contains(&format!("<{tag}>{}</{tag}>", if n >= at { v } else { "" })), "{} of {}: {}", tag, n, text);
-                has("Average_Torque", "8.00", 1);
-                has("Set_Torque_2", "12.00", 2);
-                has("Low_Torque_2", "11.00", 2);
-                has("Torque_1st_2", "8.50", 2);
-                has("Average_Torque_3", "4.20", 3);
-                has("Hi_Torque_3", "5.00", 3);
-                has("Status", if n == 1 { "OK" } else { "NG" }, 1);
-                has("Screwdriver_Status", "OK", 1);
-                has("Screwdriver_Status_2", "NG", 2);
-                has("Screwdriver_Status_3", "OK", 3);
-                has("Screwdriver_SN_4", "D4", 4);
-                has("Low_Torque_4", "19.00", 4);
-                has("Torque_1st_4", "20.50", 4);
-                has("Screwdriver_Status_4", "OK", 4);
+                assert!(text.contains("<Jig_Name>J&lt;1&gt;</Jig_Name>") && text.contains(&format!("<No_of_Screwdriver>{n}</No_of_Screwdriver>")), "{}", text);
+                assert!(text.contains(&format!("<Status>{}</Status>", if n == 1 { "OKALL" } else { "NG" })), "{}", text);
+                // a screwdriver the station does not use is not in the file at all
+                let has = |d: u32, name: &str, v: &str| assert_eq!(text.contains(&format!("<{name}_{d}>{v}</{name}_{d}>")), n >= d, "{}_{} of {}: {}", name, d, n, text);
+                for d in 1..=4u32 {
+                    let i = d as usize - 1;
+                    assert_eq!(text.contains(&format!("<!-- Screwdriver {d} -->")), n >= d);
+                    assert_eq!(text.contains(&format!("_{d}>")), n >= d, "{}", text);
+                    has(d, "Screwdriver_SN", ["A&amp;1", "B2", "C3", "D4"][i]);
+                    has(d, "Torque_Unit", "lbf.in");
+                    has(d, "Set_Torque", ["8.00", "12.00", "4.00", "20.00"][i]);
+                    has(d, "Hi_Torque", ["9.00", "13.00", "5.00", "21.00"][i]);
+                    has(d, "Low_Torque", ["7.00", "11.00", "3.00", "19.00"][i]);
+                    has(d, "No_of_Count", "1");
+                    has(d, "Torque_1st", ["8.00", "8.50", "4.20", "20.50"][i]);
+                    has(d, "Average_Torque", ["8.00", "8.50", "4.20", "20.50"][i]);
+                    has(d, "Screwdriver_Status", ["OK", "NG", "OK", "OK"][i]);
+                }
             }
         }
     }
@@ -472,7 +480,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.find("A1").unwrap() < text.find("A2").unwrap() && text.find("A2").unwrap() < text.find("A3").unwrap());
         assert!(!unsent.join("ST.xml").exists());
-        assert_eq!(text, format!("<LogEntries>\r\n{}\r\n{}\r\n{}\r\n</LogEntries>", entry(&f("A1")), entry(&f("A2")), entry(&f("A3"))));
+        assert_eq!(text, wrap("", &[entry(&f("A1")), entry(&f("A2")), entry(&f("A3"))]));
         // a dummy may not replace that real file, but may go anywhere else
         assert_eq!(real_results(&dir.join("ST"), &[dir.clone()]), Some(3));
         assert_eq!(real_results(&base.join("ST.xml"), &[dir.clone()]), None);

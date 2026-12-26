@@ -87,36 +87,22 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
 /// The elements of one `<LogEntry>` in file order, as an XML reader gives them.
 fn elements(entry: &str) -> Vec<(String, String)> {
     let body = entry.trim().strip_prefix("<LogEntry>").and_then(|e| e.strip_suffix("</LogEntry>")).expect("one LogEntry");
-    body.trim().split("\r\n").map(|l| {
+    body.split("\r\n").map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("<!--")).map(|l| {
         let (name, rest) = l.strip_prefix('<').and_then(|l| l.split_once('>')).unwrap_or_else(|| panic!("element: {}", l));
         let text = rest.strip_suffix(&format!("</{}>", name)).unwrap_or_else(|| panic!("end of {}: {}", name, l));
         (name.to_string(), text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&"))
     }).collect()
 }
 
-/// What the XML has after Device: torque, readings and average of screwdrivers 2 and 3 (None: not
-/// used), each one's own result, then the SN and all the same of screwdriver 4.
-fn more_elements(rows: [Option<([&str; 3], &[&str], &str)>; 3], status: [&str; 4], sn4: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let result = |out: &mut Vec<(String, String)>, tail: &str, v: &str| out.push((format!("Screwdriver_Status{}", tail), v.to_string()));
-    for (r, d) in rows.iter().zip(["2", "3", "4"]) {
-        if d == "4" {
-            for (tail, v) in ["", "_2", "_3"].iter().zip(status) {
-                result(&mut out, tail, v);
-            }
-            out.push(("Screwdriver_SN_4".into(), sn4.into()));
-        }
-        let mut put = |name: &str, v: &str| out.push((format!("{}_{}", name, d), v.to_string()));
-        for (k, name) in ["Set_Torque", "Hi_Torque", "Low_Torque"].iter().enumerate() {
-            put(name, r.map_or("", |r| r.0[k]));
-        }
-        for (k, name) in ["Torque_1st", "Torque_2nd", "Torque_3rd", "Torque_4th", "Torque_5th"].iter().enumerate() {
-            put(name, r.and_then(|r| r.1.get(k).copied()).unwrap_or(""));
-        }
-        put("Average_Torque", r.map_or("", |r| r.2));
-    }
-    result(&mut out, "_4", status[3]);
-    out
+/// What the XML has for screwdriver `d` (from 1): SN, set/hi/low, readings, average, result.
+fn driver_elements(d: usize, sn: &str, torque: [&str; 3], values: &[&str], ave: &str, status: &str) -> Vec<(String, String)> {
+    let count = values.len().to_string();
+    let v = |i: usize| values.get(i).copied().unwrap_or("");
+    [
+        ("Screwdriver_SN", sn), ("Torque_Unit", "lbf.in"), ("Set_Torque", torque[0]), ("Hi_Torque", torque[1]), ("Low_Torque", torque[2]), ("No_of_Count", &count),
+        ("Torque_1st", v(0)), ("Torque_2nd", v(1)), ("Torque_3rd", v(2)), ("Torque_4th", v(3)), ("Torque_5th", v(4)),
+        ("Average_Torque", ave), ("Screwdriver_Status", status),
+    ].iter().map(|(name, v)| (format!("{}_{}", name, d), v.to_string())).collect()
 }
 
 fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -666,23 +652,18 @@ fn the_xml_holds_what_was_entered() {
         let file = dir.join("xml").join(format!("{}.xml", p.station));
         let entries = xmlout::entries(&file).unwrap();
         assert_eq!(entries.len(), 2, "one more entry in the station's file");
-        let sn = |k: usize| sns[i].get(k).map(String::as_str).unwrap_or("");
-        let torque = |k: usize| values[i].get(k).map(|v| format!("{}0", v)).unwrap_or_default();
-        let (drivers, count) = ((i + 1).to_string(), format!("{0}/{0}", p.count));
+        let drivers = (i + 1).to_string();
         let time = r.time.format("%Y-%m-%d %H:%M:%S").to_string();
         let (sh, sd) = Settings::default().shift.at(r.time);
-        let shown: Vec<String> = (0..p.count as usize).map(torque).collect();
+        let shown: Vec<String> = values[i].iter().map(|v| format!("{}0", v)).collect();
         let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
-        let more = |d: usize| (d <= i).then_some((["8.00", "9.00", "7.00"], &shown[..], results[i].0));
-        let own = |d: usize| if d <= i { results[i].1 } else { "" };
-        let first = pairs(&[
-            ("BU", "CISCO"), ("Model", "FIC30480"), ("Station", &p.station), ("Jig_Name", &p.jig), ("No_of_Screwdriver", &drivers),
-            ("Screwdriver_SN", sn(0)), ("Screwdriver_SN_2", sn(1)), ("Screwdriver_SN_3", sn(2)),
-            ("Torque_Unit", "lbf.in"), ("Set_Torque", "8.00"), ("Hi_Torque", "9.00"), ("Low_Torque", "7.00"), ("No_of_Count", &count),
-            ("Torque_1st", &torque(0)), ("Torque_2nd", &torque(1)), ("Torque_3rd", &torque(2)), ("Torque_4th", &torque(3)), ("Torque_5th", &torque(4)),
-            ("Average_Torque", results[i].0), ("Status", results[i].1), ("Shift", &sh), ("Shift_Date", &sd), ("Date_Time", &time), ("Device", "KTM-150"),
-        ]);
-        assert_eq!(elements(&entries[0]), [first, more_elements([more(1), more(2), more(3)], [own(0), own(1), own(2), own(3)], sn(3))].concat());
+        let mut want = pairs(&[("BU", "CISCO"), ("Model", "FIC30480"), ("Station", &p.station), ("Jig_Name", &p.jig), ("No_of_Screwdriver", &drivers)]);
+        for d in 0..=i {
+            want.extend(driver_elements(d + 1, &sns[i][d], ["8.00", "9.00", "7.00"], &shown, results[i].0, results[i].1));
+        }
+        let all = if results[i].1 == "OK" { "OKALL" } else { "NG" };
+        want.extend(pairs(&[("Status", all), ("Shift", &sh), ("Shift_Date", &sd), ("Date_Time", &time), ("Device", "KTM-150")]));
+        assert_eq!(elements(&entries[0]), want);
         assert_eq!(r.xml, format!("{}.xml", p.station));
     }
 }
@@ -745,18 +726,16 @@ fn the_dummy_xml_holds_what_was_typed() {
         let entries = xmlout::entries(&file).unwrap();
         assert_eq!(entries.len(), 1, "{}", st.get_x_note());
         let (station, drivers) = (format!("X{}", need), need.to_string());
-        let sn = |i: i32, t: &'static str| if i <= need { t } else { "" };
-        let first = pairs(&[
-            ("BU", "BU-X"), ("Model", "M-X"), ("Station", &station), ("Jig_Name", "JIG-X"), ("No_of_Screwdriver", &drivers),
-            ("Screwdriver_SN", "X-1"), ("Screwdriver_SN_2", sn(2, "X-2")), ("Screwdriver_SN_3", sn(3, "X-3")),
-            ("Torque_Unit", "lbf.in"), ("Set_Torque", "8.00"), ("Hi_Torque", "9.00"), ("Low_Torque", "7.00"), ("No_of_Count", "2/2"),
-            ("Torque_1st", "8.00"), ("Torque_2nd", "8.50"), ("Torque_3rd", ""), ("Torque_4th", ""), ("Torque_5th", ""),
-            ("Average_Torque", "8.25"), ("Status", "OK"), ("Shift", "A"), ("Shift_Date", "2026-12-11"), ("Date_Time", "2026-12-11 14:05:00"), ("Device", "DEV"),
-        ]);
-        let (b, c) = ((["12.00", "13.00", "11.00"], &["12.00", "12.20"][..], "12.10"), (["4.00", "5.00", "3.00"], &["4.00", "6.00"][..], "5.00"));
-        let d = (["20.00", "21.00", "19.00"], &["20.00", "20.50"][..], "20.25");
-        let more = more_elements([(need >= 2).then_some(b), (need >= 3).then_some(c), (need >= 4).then_some(d)], ["OK", sn(2, "OK"), sn(3, "NG"), sn(4, "OK")], sn(4, "X-4"));
-        assert_eq!(elements(&entries[0]), [first, more].concat());
+        let mut want = pairs(&[("BU", "BU-X"), ("Model", "M-X"), ("Station", &station), ("Jig_Name", "JIG-X"), ("No_of_Screwdriver", &drivers)]);
+        let all = [
+            driver_elements(1, "X-1", ["8.00", "9.00", "7.00"], &["8.00", "8.50"], "8.25", "OK"),
+            driver_elements(2, "X-2", ["12.00", "13.00", "11.00"], &["12.00", "12.20"], "12.10", "OK"),
+            driver_elements(3, "X-3", ["4.00", "5.00", "3.00"], &["4.00", "6.00"], "5.00", "NG"),
+            driver_elements(4, "X-4", ["20.00", "21.00", "19.00"], &["20.00", "20.50"], "20.25", "OK"),
+        ];
+        want.extend(all[..need as usize].concat());
+        want.extend(pairs(&[("Status", "OKALL"), ("Shift", "A"), ("Shift_Date", "2026-12-11"), ("Date_Time", "2026-12-11 14:05:00"), ("Device", "DEV")]));
+        assert_eq!(elements(&entries[0]), want);
     }
     // it never takes the place of results that were not picked up yet, and is no cycle itself
     w.page("live");
@@ -1017,8 +996,8 @@ fn every_screwdriver_is_measured_by_its_own_torque() {
     assert_eq!(saved, Record { time: saved.time, ..r });
     let ng = elements(&xmlout::entries(&dir.join("xml").join("S3.xml")).unwrap()[1]);
     let x = |name: &str| ng.iter().find(|e| e.0 == name).unwrap().1.as_str();
-    assert_eq!([x("Status"), x("Screwdriver_Status"), x("Screwdriver_Status_2"), x("Screwdriver_Status_3")], ["NG", "OK", "NG", "OK"]);
-    assert_eq!([x("Set_Torque"), x("Set_Torque_2"), x("Low_Torque_3"), x("Torque_2nd_2"), x("Average_Torque_2")], ["8.00", "12.00", "3.00", "8.00", "10.00"]);
+    assert_eq!([x("Status"), x("Screwdriver_Status_1"), x("Screwdriver_Status_2"), x("Screwdriver_Status_3")], ["NG", "OK", "NG", "OK"]);
+    assert_eq!([x("Set_Torque_1"), x("Set_Torque_2"), x("Low_Torque_3"), x("Torque_2nd_2"), x("Average_Torque_2")], ["8.00", "12.00", "3.00", "8.00", "10.00"]);
     // a chart for each, and Analyse one at a time
     assert_eq!(w.st().get_trends().iter().map(|t| t.title.to_string()).collect::<Vec<_>>(), ["Screwdriver 1", "Screwdriver 2", "Screwdriver 3"]);
     w.page("analyse");

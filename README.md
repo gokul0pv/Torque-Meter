@@ -72,15 +72,15 @@ The line carries no unit: set the meter's unit on the Torque Meter tab.
   history (file open elsewhere) is tried again; at closing it goes to `history_YYYY-MM_more.csv`,
   which is read like the others.
 - XML folder: `<Station>.xml` (name as typed); a station whose file is still there gets one more
-  `<LogEntry>`. CRLF, no declaration. Fields, in this order: BU, Model, Station, Jig_Name,
-  No_of_Screwdriver, Screwdriver_SN, Screwdriver_SN_2, Screwdriver_SN_3, Torque_Unit, Set_Torque,
-  Hi_Torque, Low_Torque, No_of_Count, Torque_1st … Torque_5th, Average_Torque, Status, Shift,
-  Shift_Date, Date_Time, Device, then new in 1.3 for screwdriver 2: Set_Torque_2, Hi_Torque_2,
-  Low_Torque_2, Torque_1st_2 … Torque_5th_2, Average_Torque_2, the same with `_3` for screwdriver 3,
-  and Screwdriver_Status, Screwdriver_Status_2, Screwdriver_Status_3, then new in 1.4 for screwdriver 4:
-  Screwdriver_SN_4, Set_Torque_4 … Average_Torque_4, Screwdriver_Status_4. The fields without a number are
-  screwdriver 1; Status is the whole cycle. All are always there; what the station does not use is
-  empty. Settings: XML on/off, and OK only (off = NG cycles get an XML with Status NG).
+  `<LogEntry>`. UTF-8 with declaration, CRLF, indented. Since 1.5, in this order: BU, Model, Station,
+  Jig_Name, No_of_Screwdriver; then a block for each screwdriver the station uses, every name ending
+  with its number (`_1` to `_4`): Screwdriver_SN_1, Torque_Unit_1, Set_Torque_1, Hi_Torque_1,
+  Low_Torque_1, No_of_Count_1, Torque_1st_1 … Torque_5th_1, Average_Torque_1, Screwdriver_Status_1
+  (OK or NG); then Status (`OKALL` when every screwdriver is OK, else `NG`), Shift, Shift_Date,
+  Date_Time, Device. A screwdriver the station does not use is left out; readings above the no. of
+  count are empty. Up to 1.4 the names of screwdriver 1 had no number and unused ones were there,
+  empty: a program that reads these files must know the new names. Settings: XML on/off, and OK only
+  (off = NG cycles get an XML with Status NG).
 - CSV (history, Analyse and the last 30 cycles): one row for each cycle. Date_Time, BU, Model,
   Station, Unit, Set, Hi, Low, Count, 1st_Torque … 5th_Torque, Average_Torque, Status, XML,
   Screwdriver_SN, Shift, Shift_Date, then new in 1.2: Jig_Name, No_of_Screwdriver, Screwdriver_SN_2,
